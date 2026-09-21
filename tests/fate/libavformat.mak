@@ -137,6 +137,20 @@ FATE_LIBAVFORMAT += fate-seek_utils
 fate-seek_utils: libavformat/tests/seek_utils$(EXESUF)
 fate-seek_utils: CMD = run libavformat/tests/seek_utils$(EXESUF)
 
+FATE_LIBAVFORMAT-$(CONFIG_HLS_DEMUXER) += fate-hls_ad_detect fate-hls_ad_probe fate-hls_playlist fate-hls_timestamp
+fate-hls_ad_detect: libavformat/tests/hls_ad_detect$(EXESUF)
+fate-hls_ad_detect: CMD = run libavformat/tests/hls_ad_detect$(EXESUF)
+fate-hls_ad_detect: CMP = null
+fate-hls_ad_probe: libavformat/tests/hls_ad_probe$(EXESUF)
+fate-hls_ad_probe: CMD = run libavformat/tests/hls_ad_probe$(EXESUF)
+fate-hls_ad_probe: CMP = null
+fate-hls_playlist: libavformat/tests/hls_playlist$(EXESUF)
+fate-hls_playlist: CMD = run libavformat/tests/hls_playlist$(EXESUF)
+fate-hls_playlist: CMP = null
+fate-hls_timestamp: libavformat/tests/hls_timestamp$(EXESUF)
+fate-hls_timestamp: CMD = run libavformat/tests/hls_timestamp$(EXESUF)
+fate-hls_timestamp: CMP = null
+
 FATE_LIBAVFORMAT += $(FATE_LIBAVFORMAT-yes)
 FATE-$(CONFIG_AVFORMAT) += $(FATE_LIBAVFORMAT)
 fate-libavformat: $(FATE_LIBAVFORMAT)
