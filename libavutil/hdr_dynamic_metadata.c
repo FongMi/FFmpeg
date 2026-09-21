@@ -234,7 +234,8 @@ int av_dynamic_hdr_plus_from_t35(AVDynamicHDRPlus *s, const uint8_t *data,
     return 0;
 }
 
-int av_dynamic_hdr_plus_to_t35(const AVDynamicHDRPlus *s, uint8_t **data, size_t *size)
+static int hdr_plus_to_t35(const AVDynamicHDRPlus *s, uint8_t **data, size_t *size,
+                           int application_version)
 {
     uint8_t *buf;
     size_t size_bits, size_bytes;
@@ -347,8 +348,7 @@ int av_dynamic_hdr_plus_to_t35(const AVDynamicHDRPlus *s, uint8_t **data, size_t
 
     init_put_bits(pb, buf, size_bytes);
 
-    // application_mode is set to Application Version 1
-    put_bits(pb, 8, 1);
+    put_bits(pb, 8, application_version);
 
     // Payload as per CTA-861-H p.253-254
     put_bits(pb, 2, s->num_windows);
@@ -427,6 +427,17 @@ int av_dynamic_hdr_plus_to_t35(const AVDynamicHDRPlus *s, uint8_t **data, size_t
     if (size)
         *size = size_bytes;
     return 0;
+}
+
+int av_dynamic_hdr_plus_to_t35(const AVDynamicHDRPlus *s, uint8_t **data, size_t *size)
+{
+    return hdr_plus_to_t35(s, data, size, 1);
+}
+
+int av_dynamic_hdr_plus_to_t35_preserve_version(const AVDynamicHDRPlus *s,
+                                               uint8_t **data, size_t *size)
+{
+    return hdr_plus_to_t35(s, data, size, s ? s->application_version : 0);
 }
 
 AVDynamicHDRSmpte2094App5 *av_dynamic_hdr_smpte2094_app5_alloc(size_t *size)

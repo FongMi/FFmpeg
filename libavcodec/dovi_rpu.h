@@ -108,6 +108,7 @@ void ff_dovi_ctx_flush(DOVIContext *s);
  * DOVIContext struct. This function should receive the decoded unit payload,
  * without any T.35 or NAL unit headers.
  *
+ * On error, discard RPU state but retain the stream configuration.
  * Returns 0 or an error code.
  *
  * Note: `DOVIContext.cfg` should be initialized before calling into this

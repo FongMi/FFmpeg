@@ -1168,6 +1168,8 @@ enum AVStreamGroupParamsType {
     AV_STREAM_GROUP_PARAMS_ALPHA,
 };
 
+#define AV_HAVE_DOLBY_VISION_STREAM_GROUP 1
+
 struct AVIAMFAudioElement;
 struct AVIAMFMixPresentation;
 

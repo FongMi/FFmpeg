@@ -142,7 +142,6 @@ static inline unsigned get_variable_bits(GetBitContext *gb, int n)
         if (VAR < MIN || VAR > MAX) {                                           \
             av_log(s->logctx, AV_LOG_ERROR, "RPU validation failed: "           \
                    #MIN" <= "#VAR" = %d <= "#MAX"\n", (int) VAR);               \
-            ff_dovi_ctx_unref(s);                                               \
             return AVERROR_INVALIDDATA;                                         \
         }                                                                       \
     } while (0)
@@ -340,8 +339,8 @@ skip:
     return 0;
 }
 
-int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
-                      int err_recognition)
+static int parse_rpu(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
+                     int err_recognition)
 {
     AVDOVIRpuDataHeader *hdr = &s->header;
     GetBitContext *gb = &(GetBitContext){0};
@@ -418,6 +417,8 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
     if (rpu_type != 2) {
         av_log(s->logctx, AV_LOG_WARNING, "Unrecognized RPU type "
                "%"PRIu8", ignoring\n", rpu_type);
+        s->mapping = NULL;
+        s->color = NULL;
         return 0;
     }
 
@@ -468,13 +469,11 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
             hdr->disable_residual_flag = get_bits1(gb);
         } else {
             avpriv_request_sample(s->logctx, "Unsupported RPU format 0x%x\n", hdr->rpu_format);
-            ff_dovi_ctx_unref(s);
             return AVERROR_PATCHWELCOME;
         }
     } else {
         /* lack of documentation/samples */
         avpriv_request_sample(s->logctx, "Missing RPU VDR sequence info\n");
-        ff_dovi_ctx_unref(s);
         return AVERROR_PATCHWELCOME;
     }
 
@@ -496,7 +495,6 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
     profile = s->cfg.dv_profile ? s->cfg.dv_profile : ff_dovi_guess_profile_hevc(hdr);
     if (profile == 5 && use_nlq) {
         av_log(s->logctx, AV_LOG_ERROR, "Profile 5 RPUs should not use NLQ\n");
-        ff_dovi_ctx_unref(s);
         return AVERROR_INVALIDDATA;
     }
 
@@ -531,7 +529,6 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
              * out as this corner case is not hit in practice */
             av_log(s->logctx, AV_LOG_ERROR, "Unknown previous RPU ID: %u\n",
                    prev_vdr_rpu_id);
-            ff_dovi_ctx_unref(s);
             return AVERROR_INVALIDDATA;
         }
         s->mapping = s->vdr[prev_vdr_rpu_id];
@@ -541,10 +538,8 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
         VALIDATE(vdr_rpu_id, 0, DOVI_MAX_DM_ID);
         if (!s->vdr[vdr_rpu_id]) {
             s->vdr[vdr_rpu_id] = av_refstruct_allocz(sizeof(AVDOVIDataMapping));
-            if (!s->vdr[vdr_rpu_id]) {
-                ff_dovi_ctx_unref(s);
+            if (!s->vdr[vdr_rpu_id])
                 return AVERROR(ENOMEM);
-            }
         }
 
         s->mapping = mapping = s->vdr[vdr_rpu_id];
@@ -606,7 +601,6 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
                             /* lack of documentation/samples */
                             avpriv_request_sample(s->logctx, "Dolby Vision "
                                                   "linear interpolation");
-                            ff_dovi_ctx_unref(s);
                             return AVERROR_PATCHWELCOME;
                         }
                     }
@@ -656,16 +650,13 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
              * so just assert them being equal for now */
             avpriv_request_sample(s->logctx, "affected/current_dm_metadata_id "
                 "mismatch? %u != %u\n", affected_dm_id, current_dm_id);
-            ff_dovi_ctx_unref(s);
             return AVERROR_PATCHWELCOME;
         }
 
         if (!s->dm) {
             s->dm = av_refstruct_allocz(sizeof(AVDOVIColorMetadata));
-            if (!s->dm) {
-                ff_dovi_ctx_unref(s);
+            if (!s->dm)
                 return AVERROR(ENOMEM);
-            }
         }
 
         s->color = color = s->dm;
@@ -708,17 +699,13 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
                 ext->num_static = 0;
             ext->num_dynamic = 0;
         }
-        if ((ret = parse_ext_blocks(s, gb, 1, dm_compression, err_recognition)) < 0) {
-            ff_dovi_ctx_unref(s);
+        if ((ret = parse_ext_blocks(s, gb, 1, dm_compression, err_recognition)) < 0)
             return ret;
-        }
 
         /* ue(1) + ue(0) + level + CRC32 + terminator */
         if (get_bits_left(gb) >= 3 + 1 + 8 + 32 + 8) {
-            if ((ret = parse_ext_blocks(s, gb, 2, dm_compression, err_recognition)) < 0) {
-                ff_dovi_ctx_unref(s);
+            if ((ret = parse_ext_blocks(s, gb, 2, dm_compression, err_recognition)) < 0)
                 return ret;
-            }
         }
     } else {
         s->color = &ff_dovi_color_default;
@@ -737,14 +724,19 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
      * payload) the terminator position is ambiguous. Calculate CRC twice when
      * AV_EF_CRCCHECK is requested. Note that this situation is extremely
      * unlikely, there shouldn't be non-zero data after payload. */
-    int pad = aligned && show_bits(gb, 8) == 0;
+    if (get_bits_left(gb) < 32 + 8)
+        return AVERROR_INVALIDDATA;
+
+    int pad = aligned && get_bits_left(gb) >= 8 + 32 + 8 && show_bits(gb, 8) == 0;
     skip_bits(gb, 32); /* CRC32 */
     int term_unpadded = get_bits(gb, 8) == 0x80;       /* terminator w/o padding */
     int term_padded = pad && show_bits(gb, 8) == 0x80; /* terminator w/ padding */
 
     if (!term_unpadded && !term_padded) {
+        // A trailer of the expected size with a bad terminator is corrupt.
+        if (get_bits_left(gb) == (pad ? 8 : 0))
+            return AVERROR_INVALIDDATA;
         avpriv_request_sample(s->logctx, "Unexpected RPU format");
-        ff_dovi_ctx_unref(s);
         return AVERROR_PATCHWELCOME;
     }
 
@@ -760,12 +752,19 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
         }
         if (crc) {
             av_log(s->logctx, AV_LOG_ERROR, "RPU CRC mismatch: %X\n", crc);
-            if (err_recognition & AV_EF_EXPLODE) {
-                ff_dovi_ctx_unref(s);
+            if (err_recognition & AV_EF_EXPLODE)
                 return AVERROR_INVALIDDATA;
-            }
         }
     }
 
     return 0;
+}
+
+int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
+                      int err_recognition)
+{
+    int ret = parse_rpu(s, rpu, rpu_size, err_recognition);
+    if (ret < 0)
+        ff_dovi_ctx_flush(s);
+    return ret;
 }

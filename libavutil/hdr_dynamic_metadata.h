@@ -378,6 +378,13 @@ int av_dynamic_hdr_plus_from_t35(AVDynamicHDRPlus *s, const uint8_t *data,
 int av_dynamic_hdr_plus_to_t35(const AVDynamicHDRPlus *s, uint8_t **data, size_t *size);
 
 /**
+ * Serialize HDR10+ metadata with the application version read from the source.
+ * The allocation and size contract is the same as av_dynamic_hdr_plus_to_t35().
+ */
+int av_dynamic_hdr_plus_to_t35_preserve_version(const AVDynamicHDRPlus *s,
+                                               uint8_t **data, size_t *size);
+
+/**
  * This struct represents dynamic metadata for color volume transform as
  * specified in the SMPTE 2094-50 standard.
  *

@@ -69,6 +69,7 @@ int ff_side_data_set_prft(AVPacket *pkt, int64_t timestamp);
     HANDLE(DOVI_CONF,                   "dovi_conf")                         \
     HANDLE(S12M_TIMECODE,               "s12m_timecode")                     \
     HANDLE(DYNAMIC_HDR10_PLUS,          "hdr10_plus")                        \
+    HANDLE(HDR10_PLUS_ITU_T35,          "hdr10_plus_itu_t35")                \
     HANDLE(DYNAMIC_HDR_SMPTE_2094_APP5, "hdr_smpte_2094_app5")               \
     HANDLE(AMBIENT_VIEWING_ENVIRONMENT, "ambient_viewing_environment")       \
     HANDLE(IAMF_MIX_GAIN_PARAM,         "iamf_mix_gain_param")               \
