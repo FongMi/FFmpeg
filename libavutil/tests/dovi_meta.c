@@ -20,8 +20,39 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "libavutil/avassert.h"
 #include "libavutil/dovi_meta.h"
+#include "libavutil/error.h"
 #include "libavutil/mem.h"
+
+static void test_p81_conversion(void)
+{
+    AVDOVIMetadata *md = av_dovi_metadata_alloc(NULL);
+    AVDOVIRpuDataHeader *header;
+    AVDOVIDataMapping *mapping;
+    AVDOVIColorMetadata *color;
+
+    av_assert0(md);
+    header = av_dovi_get_header(md);
+    mapping = av_dovi_get_mapping(md);
+    color = av_dovi_get_color(md);
+    header->el_spatial_resampling_filter_flag = 1;
+    header->coef_log2_denom = 63;
+    mapping->nlq_method_idc = AV_DOVI_NLQ_LINEAR_DZ;
+    mapping->nlq[0].nlq_offset = 1;
+    color->source_max_pq = 3072;
+    av_assert0(av_dovi_metadata_convert_to_p81(md) == AVERROR_INVALIDDATA);
+    av_assert0(header->el_spatial_resampling_filter_flag && mapping->nlq[0].nlq_offset);
+
+    header->coef_log2_denom = 23;
+    av_assert0(av_dovi_metadata_convert_to_p81(md) == 0);
+    av_assert0(header->disable_residual_flag && !header->el_spatial_resampling_filter_flag);
+    av_assert0(mapping->nlq_method_idc == AV_DOVI_NLQ_NONE && !mapping->nlq[0].nlq_offset);
+    av_assert0(mapping->curves[0].num_pivots == 2 &&
+               mapping->curves[0].poly_coef[0][1] == INT64_C(1) << 23);
+    av_assert0(color->source_max_pq == 3072);
+    av_free(md);
+}
 
 int main(void)
 {
@@ -134,5 +165,6 @@ int main(void)
     av_free(md);
     av_max_alloc(INT_MAX);
 
+    test_p81_conversion();
     return 0;
 }

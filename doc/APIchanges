@@ -2,6 +2,10 @@ The last version increases of all libraries were on 2026-06-23.
 
 API changes, most recent first:
 
+2026-12-20 - xxxxxxxxxxx - lavu 61.19.100 - dovi_meta.h
+  Add av_dovi_metadata_convert_to_p81() for in-place conversion of parsed
+  Dolby Vision metadata to Profile 8.1.
+
 -------- 8< --------- FFmpeg 9.1 was cut here -------- 8< ---------
 
 2026-10-23 - ad74ac4cee9 - lavc 63.23.102 - avcodec.h
@@ -99,6 +103,9 @@ API changes, most recent first:
 
 2026-09-01 - 359bd3b8afe - lavc 63.10.100 - avcodec.h
   Add AVCodecContext.skip_pred.
+
+2026-08-29 - xxxxxxxxxx - lavc local API, no version bump - dovi_rpu_parser.h
+  Add a public stateful Dolby Vision RPU parser API.
 
 2026-08-28 - 74f1a4a1602 - lavc 63.9.100 - avcodec.h
   Add FF_BUG_H264_DP_NNZ.

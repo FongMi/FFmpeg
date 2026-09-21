@@ -3392,6 +3392,14 @@ static int matroska_parse_dovi_streams(AVFormatContext *s)
         if (sd) {
             dovi = (const AVDOVIDecoderConfigurationRecord *)sd->data;
             if (dovi->dv_profile == 7 && dovi->el_present_flag) {
+                const AVPacketSideData *hvce =
+                    av_packet_side_data_get(st->codecpar->coded_side_data,
+                                            st->codecpar->nb_coded_side_data,
+                                            AV_PKT_DATA_HEVC_CONF);
+
+                // hvcE marks an interleaved BL+EL track, not a separate EL.
+                if (hvce)
+                    continue;
                 /* bl_present_flag is not checked, because the files in the
                  * wild set it to 1 for EL stream, while the expectation, based
                  * on Dolby spec for MPEG-TS would be that it's set to 0.
@@ -4090,6 +4098,10 @@ static int matroska_parse_block_additional(MatroskaDemuxContext *matroska,
                     return res;
                 }
 
+                uint8_t *t35 = av_packet_new_side_data(pkt, AV_PKT_DATA_HDR10_PLUS_ITU_T35, size);
+                if (!t35)
+                    return AVERROR(ENOMEM);
+                memcpy(t35, data, size);
                 break;
             }
             case ITU_T_T35_PROVIDER_CODE_SMPTE: {

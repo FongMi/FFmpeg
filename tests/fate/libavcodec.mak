@@ -41,6 +41,16 @@ fate-celp_math: libavcodec/tests/celp_math$(EXESUF)
 fate-celp_math: CMD = run libavcodec/tests/celp_math$(EXESUF)
 fate-celp_math: CMP = null
 
+FATE_LIBAVCODEC-$(CONFIG_DOVI_RPU_BSF) += fate-dovi-rpu
+fate-dovi-rpu: libavcodec/tests/dovi_rpu$(EXESUF)
+fate-dovi-rpu: CMD = run libavcodec/tests/dovi_rpu$(EXESUF)
+fate-dovi-rpu: CMP = null
+
+FATE_LIBAVCODEC-$(CONFIG_DOVI_SPLIT_BSF) += fate-dovi-split
+fate-dovi-split: libavcodec/tests/dovi_split$(EXESUF)
+fate-dovi-split: CMD = run libavcodec/tests/dovi_split$(EXESUF)
+fate-dovi-split: CMP = null
+
 FATE_LIBAVCODEC-yes += fate-codec_desc
 fate-codec_desc: libavcodec/tests/codec_desc$(EXESUF)
 fate-codec_desc: CMD = run libavcodec/tests/codec_desc$(EXESUF)
@@ -50,6 +60,11 @@ FATE_LIBAVCODEC-$(CONFIG_GOLOMB) += fate-golomb
 fate-golomb: libavcodec/tests/golomb$(EXESUF)
 fate-golomb: CMD = run libavcodec/tests/golomb$(EXESUF)
 fate-golomb: CMP = null
+
+FATE_LIBAVCODEC-$(CONFIG_HEVCPARSE) += fate-h2645-parse
+fate-h2645-parse: libavcodec/tests/h2645_parse$(EXESUF)
+fate-h2645-parse: CMD = run libavcodec/tests/h2645_parse$(EXESUF)
+fate-h2645-parse: CMP = null
 
 FATE_LIBAVCODEC-$(CONFIG_DXV_ENCODER) += fate-hashtable
 fate-hashtable: libavcodec/tests/hashtable$(EXESUF)
@@ -116,6 +131,11 @@ FATE_LIBAVCODEC-yes += fate-libavcodec-avcodec
 fate-libavcodec-avcodec: libavcodec/tests/avcodec$(EXESUF)
 fate-libavcodec-avcodec: CMD = run libavcodec/tests/avcodec$(EXESUF)
 fate-libavcodec-avcodec: CMP = null
+
+FATE_LIBAVCODEC-$(CONFIG_MEDIACODEC) += fate-mediacodec
+fate-mediacodec: libavcodec/tests/mediacodec$(EXESUF)
+fate-mediacodec: CMD = run libavcodec/tests/mediacodec$(EXESUF)
+fate-mediacodec: CMP = null
 
 FATE_LIBAVCODEC-$(call ALLYES, MJPEG_ENCODER) += fate-libavcodec-huffman
 fate-libavcodec-huffman: libavcodec/tests/mjpegenc_huffman$(EXESUF)

@@ -534,6 +534,18 @@ int ff_hevc_decode_nal_pps(GetBitContext *gb, AVCodecContext *avctx,
 
 void ff_hevc_ps_uninit(HEVCParamSets *ps);
 
+/* Return a PPS with a present, internally consistent SPS and VPS. */
+static inline const HEVCPPS *ff_hevc_ps_find_pps(const HEVCParamSets *ps)
+{
+    for (int i = 0; i < HEVC_MAX_PPS_COUNT; i++) {
+        const HEVCPPS *pps = ps->pps_list[i];
+        const HEVCSPS *sps = pps ? ps->sps_list[pps->sps_id] : NULL;
+        if (sps && ps->vps_list[sps->vps_id])
+            return pps;
+    }
+    return NULL;
+}
+
 int ff_hevc_decode_short_term_rps(GetBitContext *gb, AVCodecContext *avctx,
                                   ShortTermRPS *rps, const HEVCSPS *sps, int is_slice_header);
 

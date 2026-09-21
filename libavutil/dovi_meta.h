@@ -405,4 +405,16 @@ AVDOVIDmData *av_dovi_find_level(const AVDOVIMetadata *data, uint8_t level);
  */
 AVDOVIMetadata *av_dovi_metadata_alloc(size_t *size);
 
+/**
+ * Convert parsed Profile 7 metadata in place for presentation of the
+ * independently decodable base layer as Profile 8.1.
+ *
+ * The caller must provide writable metadata returned by the Dolby Vision
+ * parser or allocated with av_dovi_metadata_alloc(). Keep the original
+ * metadata if the enhancement layer will also be presented.
+ *
+ * @return 0 on success or a negative AVERROR code.
+ */
+int av_dovi_metadata_convert_to_p81(AVDOVIMetadata *metadata);
+
 #endif /* AVUTIL_DOVI_META_H */

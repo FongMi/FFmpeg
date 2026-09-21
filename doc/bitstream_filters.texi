@@ -110,6 +110,45 @@ metadata compression.
 @item strip
 If enabled, strip all Dolby Vision metadata (configuration record + RPU data
 blocks) from the stream.
+@item convert
+Which Dolby Vision profile conversion to apply.
+@table @samp
+@item none
+Do not convert the profile. This is the default.
+@item p81
+Convert profile 7 to profile 8.1. The enhancement layer is discarded, profile
+7 FEL mapping is replaced by identity mapping, and the RPU and configuration
+record are rewritten for an HDR10-compatible base layer.
+@item hdr10plus
+Convert HEVC Dolby Vision profile 7 or 8.1 with a signaled PQ base layer to
+HDR10+ using estimated luminance statistics from RPU level 1, bounded by a
+valid MaxCLL value from level 6 when present. The enhancement layer and RPU
+are discarded; the base layer is kept without re-encoding.
+Pictures without usable luminance metadata are output without synthesized
+metadata. HDR10+ metadata from the input picture takes precedence over
+synthesis for that picture, independently of whether earlier pictures were
+read. If HDR10+ is signaled for the entire stream, synthesis is disabled.
+@end table
+@item hdr10plus_mode
+Controls metadata handling with @option{convert=hdr10plus}.
+@table @samp
+@item optional
+Output the base layer when metadata cannot be synthesized. This is the default.
+@item required
+Return an error for a picture without usable metadata, unless the input signals
+authored HDR10+ for the stream.
+@item authored
+Keep authored HDR10+ metadata and discard Dolby Vision metadata without synthesis.
+@item recoverable
+Signal @code{AVERROR(ENODATA)} when a picture without usable metadata follows
+a span with synthesized metadata. A decoder using the bitstream filter can
+then reset before replaying the affected picture. An initial gap does not
+need a reset, and synthesis resumes when usable metadata returns.
+@end table
+@item hdr10plus_recovery_pts
+Access unit timestamp in the input time base for a decoder that has been
+reset. Suppress synthesis during preroll up to that access unit. Authored
+metadata is preserved during preroll. A filter flush clears this option.
 @item compression
 Which compression level to enable.
 @table @samp
@@ -148,6 +187,10 @@ UNSPEC62 (RPU) is dropped.
 @item el_rpu
 Enhancement layer with the RPU NAL kept verbatim. Same as @samp{el}, but the
 UNSPEC62 RPU NALs are also emitted alongside the unwrapped EL NALs.
+@item rpu
+Extract only the RPU NAL using Annex B framing and preserve its timestamps.
+This can also extract the RPU from the enhancement track of a dual-track
+source. Packets without an RPU yield no output.
 @end table
 @end table
 
