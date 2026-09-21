@@ -664,6 +664,12 @@ const char* ff_http_get_new_location(URLContext *h)
     return s->new_location;
 }
 
+uint64_t ff_http_get_range_end(const URLContext *h)
+{
+    const HTTPContext *s = h->priv_data;
+    return s->http_code == 206 ? s->range_end : 0;
+}
+
 static int http_write_reply(URLContext* h, int status_code)
 {
     int ret, body = 0, reply_code, message_len;

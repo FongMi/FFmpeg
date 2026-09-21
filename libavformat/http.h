@@ -119,6 +119,9 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **optio
 
 const char* ff_http_get_new_location(URLContext *h);
 
+/** Exclusive end of the current byte range, or zero for a non-range response. */
+uint64_t ff_http_get_range_end(const URLContext *h);
+
 /**
  * Parse an HTTP date like "Wed, 21 Oct 2015 07:28:00 GMT".
  *

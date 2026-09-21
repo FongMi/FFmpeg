@@ -19,6 +19,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "libavutil/avstring.h"
 #include "avformat.h"
 #include "demux.h"
 #include "internal.h"
@@ -33,11 +34,14 @@ static int read_probe(const AVProbeData *p)
     int score = 0;
 
     for (int i = 0; i < cnt; i++) {
-        const int x = p->buf[i * CDG_PACKET_SIZE] & CDG_MASK;
+        const uint8_t *packet = p->buf + i * CDG_PACKET_SIZE;
+        const int command = packet[0] & CDG_MASK;
 
-        score += x == CDG_COMMAND;
-        if (x != CDG_COMMAND && x != 0)
+        if (command != CDG_COMMAND && command != 0)
             return 0;
+        /* A tab matches CDG_COMMAND, but no instruction is ASCII whitespace. */
+        if (command == CDG_COMMAND && !av_isspace(packet[1] & CDG_MASK))
+            score++;
     }
 
     return FFMIN(score, AVPROBE_SCORE_MAX);
