@@ -807,6 +807,8 @@ TESTPROGS-$(CONFIG_MP3_MUXER)            += id3v2enc id3v2chap
 TESTPROGS-$(CONFIG_AU_MUXER)             += auenc
 TESTPROGS-$(CONFIG_OGG_MUXER)            += ogg_pages
 
+TESTPROGS-$(CONFIG_MOV_DEMUXER)          += mov_bv2c
+
 TOOLS     = aviocat                                                     \
             ismindex                                                    \
             pktdumper                                                   \

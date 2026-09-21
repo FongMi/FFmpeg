@@ -341,6 +341,7 @@ typedef struct MOVContext {
     int found_mdat;       ///< 'mdat' atom has been found
     int found_hdlr_mdta;  ///< 'hdlr' atom with type 'mdta' has been found
     int trak_index;       ///< Index of the current 'trak'
+    struct MOVByteVC2Config *stsd_bv2c; ///< ByteVC2 box of the current sample entry
     char **meta_keys;
     unsigned meta_keys_count;
     DVDemuxContext *dv_demux;

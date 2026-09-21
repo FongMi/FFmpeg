@@ -127,6 +127,11 @@ FATE_LIBAVFORMAT += fate-seek_utils
 fate-seek_utils: libavformat/tests/seek_utils$(EXESUF)
 fate-seek_utils: CMD = run libavformat/tests/seek_utils$(EXESUF)
 
+FATE_LIBAVFORMAT-$(CONFIG_MOV_DEMUXER) += fate-mov_bv2c
+fate-mov_bv2c: libavformat/tests/mov_bv2c$(EXESUF)
+fate-mov_bv2c: CMD = run libavformat/tests/mov_bv2c$(EXESUF)
+fate-mov_bv2c: CMP = null
+
 FATE_LIBAVFORMAT += $(FATE_LIBAVFORMAT-yes)
 FATE-$(CONFIG_AVFORMAT) += $(FATE_LIBAVFORMAT)
 fate-libavformat: $(FATE_LIBAVFORMAT)

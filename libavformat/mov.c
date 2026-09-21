@@ -54,12 +54,14 @@
 #include "libavutil/timecode.h"
 #include "libavutil/uuid.h"
 #include "libavcodec/ac3tab.h"
+#include "libavcodec/bytestream.h"
 #include "libavcodec/exif.h"
 #include "libavcodec/flac.h"
 #include "libavcodec/hevc/hevc.h"
 #include "libavcodec/mpegaudiodata.h"
 #include "libavcodec/mpegaudiodecheader.h"
 #include "libavcodec/mlp_parse.h"
+#include "libavcodec/vvc.h"
 #include "avformat.h"
 #include "internal.h"
 #include "avio_internal.h"
@@ -2638,6 +2640,97 @@ static int mov_read_glbl(MOVContext *c, AVIOContext *pb, MOVAtom atom)
     return 0;
 }
 
+#define MOV_TAG_BVC2 MKTAG('b','v','c','2')
+
+typedef struct MOVByteVC2Config {
+    uint8_t *data;
+    int size;
+} MOVByteVC2Config;
+
+static int mov_bv2c_check_arrays(const uint8_t *data, int size)
+{
+    GetByteContext gb;
+    unsigned arrays;
+
+    bytestream2_init(&gb, data, size);
+    arrays = bytestream2_get_byteu(&gb);
+    for (unsigned i = 0; i < arrays; i++) {
+        unsigned type, count = 1;
+
+        if (!bytestream2_get_bytes_left(&gb))
+            return AVERROR_INVALIDDATA;
+        type = bytestream2_get_byteu(&gb) & 0x1f;
+        if (type != VVC_OPI_NUT && type != VVC_DCI_NUT) {
+            if (bytestream2_get_bytes_left(&gb) < 2)
+                return AVERROR_INVALIDDATA;
+            count = bytestream2_get_be16u(&gb);
+        }
+        for (unsigned j = 0; j < count; j++) {
+            int nal_size = bytestream2_get_be16(&gb);
+
+            if (nal_size < 2 || nal_size > bytestream2_get_bytes_left(&gb))
+                return AVERROR_INVALIDDATA;
+            bytestream2_skipu(&gb, nal_size);
+        }
+    }
+
+    return bytestream2_get_bytes_left(&gb) ? AVERROR_INVALIDDATA : 0;
+}
+
+static int mov_read_bv2c(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+{
+    MOVByteVC2Config *bv2c = c->stsd_bv2c;
+    uint8_t *data;
+    int ret;
+
+    if (!bv2c || bv2c->data)
+        return 0;
+    if ((uint64_t)atom.size > (1 << 30))
+        return AVERROR_INVALIDDATA;
+
+    data = av_malloc(atom.size + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!data)
+        return AVERROR(ENOMEM);
+    ret = ffio_read_size(pb, data, atom.size);
+    if (ret < 0) {
+        av_free(data);
+        return ret;
+    }
+    bv2c->data = data;
+    bv2c->size = atom.size;
+    return 0;
+}
+
+static int mov_set_bv2c_extradata(MOVContext *c, AVCodecParameters *par,
+                                 MOVByteVC2Config *bv2c)
+{
+    const int header_size = 18;
+    uint8_t *data = bv2c->data;
+    int arrays_size = bv2c->size - header_size;
+    int ret;
+
+    if (arrays_size <= 0)
+        return AVERROR_INVALIDDATA;
+    if (data[0] != 1) {
+        avpriv_report_missing_feature(c->fc, "ByteVC2 configuration version %d",
+                                      data[0]);
+        return AVERROR_PATCHWELCOME;
+    }
+    ret = mov_bv2c_check_arrays(data + header_size, arrays_size);
+    if (ret < 0)
+        return ret;
+
+    /* Keep the sample NAL length size and omit the optional vvcC PTL. */
+    data[0] = 0xf8 | (data[1] & 0x06);
+    memmove(data + 1, data + header_size, arrays_size);
+    memset(data + 1 + arrays_size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+    av_freep(&par->extradata);
+    par->extradata = data;
+    par->extradata_size = 1 + arrays_size;
+    bv2c->data = NULL;
+    return 0;
+}
+
 static int mov_read_dvc1(MOVContext *c, AVIOContext *pb, MOVAtom atom)
 {
     AVStream *st;
@@ -2897,6 +2990,13 @@ static int mov_read_stco(MOVContext *c, AVIOContext *pb, MOVAtom atom)
     return 0;
 }
 
+static enum AVCodecID mov_video_codec_id(uint32_t format)
+{
+    if (format == MOV_TAG_BVC2)
+        return AV_CODEC_ID_VVC;
+    return ff_codec_get_id(ff_codec_movvideo_tags, format);
+}
+
 static int mov_codec_id(AVStream *st, uint32_t format)
 {
     int id = ff_codec_get_id(ff_codec_movaudio_tags, format);
@@ -2911,7 +3011,7 @@ static int mov_codec_id(AVStream *st, uint32_t format)
     } else if (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO &&
                /* skip old ASF MPEG-4 tag */
                format && format != MKTAG('m','p','4','s')) {
-        id = ff_codec_get_id(ff_codec_movvideo_tags, format);
+        id = mov_video_codec_id(format);
         if (id <= 0)
             id = ff_codec_get_id(ff_codec_bmp_tags, format);
         if (id > 0)
@@ -3339,7 +3439,7 @@ static int mov_skip_multiple_stsd(MOVContext *c, AVIOContext *pb,
           codec_tag != AV_RL32("apcn") && codec_tag != AV_RL32("apch") &&
           // so is dv (sigh)
           codec_tag != AV_RL32("dvpp") && codec_tag != AV_RL32("dvcp") &&
-          (c->fc->video_codec_id ? ff_codec_get_id(ff_codec_movvideo_tags, format) != c->fc->video_codec_id
+          (c->fc->video_codec_id ? mov_video_codec_id(format) != c->fc->video_codec_id
                                  : codec_tag != MKTAG('j','p','e','g')))) {
         /* Multiple fourcc, we skip JPEG. This is not correct, we should
          * export it as a separate AVStream but this needs a few changes
@@ -3372,6 +3472,30 @@ static int mov_finalize_stsd_entry(MOVContext *c, AVStream *st)
     }
 
     return 0;
+}
+
+static int mov_read_stsd_atoms(MOVContext *c, AVIOContext *pb, MOVAtom atom,
+                               AVStream *st)
+{
+    MOVStreamContext *sc = st->priv_data;
+    AVCodecParameters *par = st->codecpar;
+    MOVByteVC2Config bv2c = { 0 }, *prev_bv2c = c->stsd_bv2c;
+    int ret;
+
+    c->stsd_bv2c = NULL;
+    if (par->codec_type == AVMEDIA_TYPE_VIDEO &&
+        (sc->format == MOV_TAG_BVC2 || sc->format == MKTAG('e','n','c','v')))
+        c->stsd_bv2c = &bv2c;
+    ret = mov_read_default(c, pb, atom);
+    c->stsd_bv2c = prev_bv2c;
+
+    /* frma can follow bv2C, so check the resolved sample entry format. */
+    if (ret >= 0 && bv2c.data && sc->format == MOV_TAG_BVC2 &&
+        par->codec_id == AV_CODEC_ID_VVC && !par->extradata_size)
+        ret = mov_set_bv2c_extradata(c, par, &bv2c);
+    av_free(bv2c.data);
+
+    return ret;
 }
 
 int ff_mov_read_stsd_entries(MOVContext *c, AVIOContext *pb, int entries)
@@ -3448,7 +3572,7 @@ int ff_mov_read_stsd_entries(MOVContext *c, AVIOContext *pb, int entries)
         /* this will read extra atoms at the end (wave, alac, damr, avcC, hvcC, SMI ...) */
         a.size = size - (avio_tell(pb) - start_pos);
         if (a.size > 8) {
-            if ((ret = mov_read_default(c, pb, a)) < 0)
+            if ((ret = mov_read_stsd_atoms(c, pb, a, st)) < 0)
                 return ret;
         } else if (a.size > 0)
             avio_skip(pb, a.size);
@@ -10308,6 +10432,7 @@ static const MOVParseTableEntry mov_default_parse_table[] = {
 { MKTAG('A','R','E','S'), mov_read_ares },
 { MKTAG('a','v','s','s'), mov_read_avss },
 { MKTAG('a','v','1','C'), mov_read_glbl },
+{ MKTAG('a','v','3','c'), mov_read_glbl },
 { MKTAG('c','h','p','l'), mov_read_chpl },
 { MKTAG('c','o','6','4'), mov_read_stco },
 { MKTAG('c','o','l','r'), mov_read_colr },
@@ -10381,6 +10506,7 @@ static const MOVParseTableEntry mov_default_parse_table[] = {
 { MKTAG('s','b','g','p'), mov_read_sbgp },
 { MKTAG('h','v','c','C'), mov_read_glbl },
 { MKTAG('v','v','c','C'), mov_read_glbl },
+{ MKTAG('b','v','2','C'), mov_read_bv2c },
 { MKTAG('u','u','i','d'), mov_read_uuid },
 { MKTAG('C','i','n', 0x8e), mov_read_targa_y216 },
 { MKTAG('f','r','e','e'), mov_read_free },
