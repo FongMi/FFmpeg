@@ -50,6 +50,7 @@ struct MediaCodecPacketProps {
     AVFrameSideData **side_data;
     int nb_side_data;
     enum AVColorTransferCharacteristic color_trc;
+    enum AVChromaLocation chroma_location;
     int64_t pts;
     MediaCodecPacketProps *next;
 };
@@ -345,6 +346,7 @@ enum {
     COLOR_FormatYUV420Planar                              = 0x13,
     COLOR_FormatYUV420SemiPlanar                          = 0x15,
     COLOR_FormatYCbYCr                                    = 0x19,
+    COLOR_FormatYUVP010                                  = 0x36,
     COLOR_FormatAndroidOpaque                             = 0x7F000789,
     COLOR_QCOM_FormatYUV420SemiPlanar                     = 0x7fa30c00,
     COLOR_QCOM_FormatYUV420SemiPlanar32m                  = 0x7fa30c04,
@@ -450,6 +452,7 @@ static int mediacodec_packet_props_prepare(MediaCodecDecContext *s,
             }
         }
         entry->color_trc = frame_props->color_trc;
+        entry->chroma_location = frame_props->chroma_location;
     }
 
     entry->pts = pts;
@@ -792,6 +795,8 @@ static int mediacodec_apply_frame_props(AVCodecContext *avctx,
         }
         if (props->color_trc != AVCOL_TRC_UNSPECIFIED)
             frame->color_trc = props->color_trc;
+        if (props->chroma_location != AVCHROMA_LOC_UNSPECIFIED)
+            frame->chroma_location = props->chroma_location;
     }
 
     if (!mediacodec_may_use_hdr10_metadata(avctx, s)) {
@@ -1352,6 +1357,11 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
         }
     }
 
+    if (s->dovi_fel && !s->surface) {
+        av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL requires a MediaCodec output Surface\n");
+        return AVERROR(ENOSYS);
+    }
+
     profile = ff_AMediaCodecProfile_getProfileFromAVCodecContext(avctx);
     if (ff_AMediaFormat_getInt32(format, "profile", &format_profile))
         profile = format_profile;
@@ -1360,17 +1370,18 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
     }
 
     s->codec_name = ff_AMediaCodecList_getCodecNameByType(
-        mime, profile, 0, &codec_mime, avctx);
-    if (!s->codec_name && (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
+        mime, profile, 0, s->dovi_fel, &codec_mime, avctx);
+    if (!s->codec_name && !s->dovi_fel &&
+        (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
         profile = -1;
         s->codec_name = ff_AMediaCodecList_getCodecNameByType(
-            mime, profile, 0, &codec_mime, avctx);
+            mime, profile, 0, 0, &codec_mime, avctx);
     }
     if (!s->codec_name) {
         av_log(avctx, AV_LOG_INFO, "Failed to getCodecNameByType(%s, %d)\n", mime, profile);
         // getCodecNameByType() can fail due to missing JVM, while NDK
         // mediacodec can be used without JVM.
-        if (!s->use_ndk_codec) {
+        if (!s->use_ndk_codec || s->dovi_fel) {
             return AVERROR_EXTERNAL;
         }
     } else {
@@ -1394,6 +1405,9 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
     }
 
     ff_AMediaFormat_setString(format, "mime", codec_mime);
+
+    if (s->dovi_fel && ff_Build_SDK_INT(avctx) >= 33)
+        ff_AMediaFormat_setInt32(format, "color-format", COLOR_FormatYUVP010);
 
     return 0;
 }
@@ -1685,13 +1699,17 @@ retry:
 
             props = mediacodec_packet_props_take(s, info.presentationTimeUs);
 
+            // Each FEL output must match a submitted packet. Only one layer
+            // needs to carry the RPU. Single-layer GPU mapping still needs
+            // the parsed metadata on every output.
             if (s->require_dovi_mapping &&
-                !mediacodec_packet_props_has_side_data(
-                    props, AV_FRAME_DATA_DOVI_METADATA)) {
+                (!props || (!s->dovi_fel &&
+                            !mediacodec_packet_props_has_side_data(
+                                props, AV_FRAME_DATA_DOVI_METADATA)))) {
                 av_log(avctx, AV_LOG_ERROR,
-                       "MediaCodec output at ts=%"PRId64 " has no Dolby Vision "
-                       "metadata required for GPU mapping\n",
-                       info.presentationTimeUs);
+                       "MediaCodec output at ts=%"PRId64 " lacks %s for GPU mapping\n",
+                       info.presentationTimeUs,
+                       props ? "Dolby Vision metadata" : "matching packet properties");
                 ff_AMediaCodec_releaseOutputBuffer(codec, index, 0);
                 mediacodec_packet_props_free(&props);
                 return AVERROR_INVALIDDATA;

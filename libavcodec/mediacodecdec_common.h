@@ -83,6 +83,7 @@ typedef struct MediaCodecDecContext {
     bool use_ndk_codec;
     bool native_dovi;
     bool require_dovi_mapping;
+    bool dovi_fel; // The caller validates the RPU on the paired frames.
 
     MediaCodecPacketProps *pending_packet_props;
     MediaCodecPacketProps *packet_props_head;

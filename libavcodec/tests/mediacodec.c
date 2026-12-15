@@ -106,7 +106,8 @@ static int release_output(FFAMediaCodec *codec, size_t index, int render)
     return 0;
 }
 
-static void check_dovi_output(bool has_rpu, int expected)
+static void check_dovi_output(bool fel, bool submitted, bool has_rpu,
+                              int expected)
 {
     static const FFCodec output_codec = {
         .p.type = AVMEDIA_TYPE_VIDEO,
@@ -124,6 +125,7 @@ static void check_dovi_output(bool has_rpu, int expected)
         .surface = (void *)&test,
         .refcount = 1,
         .require_dovi_mapping = true,
+        .dovi_fel = fel,
     };
     AVPacket frame_props = { .pts = AV_NOPTS_VALUE };
     AVCodecInternal internal = { .last_pkt_props = &frame_props };
@@ -138,14 +140,17 @@ static void check_dovi_output(bool has_rpu, int expected)
     AVFrame *frame = av_frame_alloc();
 
     av_assert0(frame && !ff_mutex_init(&s.output_mutex, NULL));
-    if (has_rpu)
-        av_assert0(av_frame_new_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, 1));
-    av_assert0(ff_mediacodec_dec_send(&avctx, &s, &pkt, frame, false) == 3);
-    av_frame_unref(frame);
+    if (submitted) {
+        frame->chroma_location = AVCHROMA_LOC_LEFT;
+        if (has_rpu)
+            av_assert0(av_frame_new_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, 1));
+        av_assert0(ff_mediacodec_dec_send(&avctx, &s, &pkt, frame, false) == 3);
+        av_frame_unref(frame);
+    }
 
     av_assert0(ff_mediacodec_dec_receive(&avctx, &s, frame, false) == expected);
     if (!expected) {
-        av_assert0(frame->pts == 42);
+        av_assert0(frame->pts == 42 && frame->chroma_location == AVCHROMA_LOC_LEFT);
         av_assert0(!!av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA) == has_rpu);
     }
     av_frame_free(&frame);
@@ -201,7 +206,10 @@ int main(void)
     av_packet_unref(&pkt);
     ff_mutex_destroy(&s.output_mutex);
 
-    check_dovi_output(false, AVERROR_INVALIDDATA);
-    check_dovi_output(true, 0);
+    check_dovi_output(true,  true,  false, 0);
+    check_dovi_output(true,  true,  true,  0);
+    check_dovi_output(true,  false, false, AVERROR_INVALIDDATA);
+    check_dovi_output(false, true,  false, AVERROR_INVALIDDATA);
+    check_dovi_output(false, true,  true,  0);
     return 0;
 }

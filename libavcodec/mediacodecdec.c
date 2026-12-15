@@ -34,8 +34,10 @@
 #include "libavutil/pixdesc.h"
 #include "libavutil/pixfmt.h"
 #include "libavutil/internal.h"
+#include "libavutil/time.h"
 
 #include "avcodec.h"
+#include "bsf.h"
 #include "codec_internal.h"
 #include "decode.h"
 #include "dovi_rpu.h"
@@ -51,6 +53,12 @@
 #include "mediacodec_wrapper.h"
 #include "mediacodecdec_common.h"
 
+enum DolbyVisionFELLayer {
+    DOVI_FEL_NONE,
+    DOVI_FEL_BL,
+    DOVI_FEL_EL,
+};
+
 typedef struct MediaCodecContext {
 
     AVClass *avclass;
@@ -58,6 +66,7 @@ typedef struct MediaCodecContext {
     MediaCodecDecContext *ctx;
 
     AVPacket buffered_pkt;
+    AVBSFContext *fel_base_bsf;
 
     int delay_flush;
     int amlogic_mpeg2_api23_workaround;
@@ -67,6 +76,7 @@ typedef struct MediaCodecContext {
     int operating_rate;
     int dovi_sink_support;
     int dovi_gpu_mapping_support;
+    int dovi_fel_layer;
 
 #if CONFIG_HEVC_MEDIACODEC_DECODER
     HEVCParamSets hevc_ps;
@@ -85,6 +95,7 @@ static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
     s->ctx = NULL;
 
     av_packet_unref(&s->buffered_pkt);
+    av_bsf_free(&s->fel_base_bsf);
 
 #if CONFIG_HEVC_MEDIACODEC_DECODER
     av_frame_free(&s->buffered_frame_props);
@@ -320,6 +331,37 @@ static void mediacodec_reset_unexported_hevc_sei(HEVCSEI *sei)
     sei->common.itut_t35.hdr_plus = dynamic_hdr_plus;
 }
 
+static int mediacodec_fel_chroma_location(AVCodecContext *avctx,
+                                          const HEVCParamSets *ps,
+                                          AVFrame *frame)
+{
+    for (int i = 0; i < HEVC_MAX_SPS_COUNT; i++) {
+        const HEVCSPS *sps = ps->sps_list[i];
+        if (!sps)
+            continue;
+        if (sps->chroma_format_idc != 1 || sps->bit_depth != 10 ||
+            sps->bit_depth_chroma != 10) {
+            av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL requires 10-bit HEVC 4:2:0\n");
+            return AVERROR_INVALIDDATA;
+        }
+
+        enum AVChromaLocation location = AVCHROMA_LOC_LEFT;
+        if (sps->vui.common.chroma_loc_info_present_flag) {
+            unsigned int signalled = sps->vui.common.chroma_sample_loc_type_top_field;
+            if (signalled > 5)
+                return AVERROR_INVALIDDATA;
+            location = signalled + 1;
+        }
+        if (frame->chroma_location != AVCHROMA_LOC_UNSPECIFIED &&
+            frame->chroma_location != location) {
+            av_log(avctx, AV_LOG_ERROR, "Conflicting Profile 7 FEL HEVC chroma locations\n");
+            return AVERROR_INVALIDDATA;
+        }
+        frame->chroma_location = location;
+    }
+    return 0;
+}
+
 static int mediacodec_extract_hevc_metadata(AVCodecContext *avctx,
                                             MediaCodecContext *s,
                                             const AVPacket *pkt,
@@ -419,11 +461,18 @@ static int mediacodec_extract_hevc_metadata(AVCodecContext *avctx,
                    nal->type, av_err2str(ret));
     }
 
+    if (s->dovi_fel_layer) {
+        ret = mediacodec_fel_chroma_location(avctx, &s->hevc_ps, frame);
+        if (ret < 0)
+            return ret;
+    }
+
     ret = ff_h2645_sei_hdr_to_frame(frame, &s->hevc_sei.common, avctx);
     if (ret < 0)
         return ret;
 
-    if (require_dovi_mapping && !rpu_nal) {
+    // With FEL the RPU can arrive on the matching access unit of either layer.
+    if (require_dovi_mapping && !s->dovi_fel_layer && !rpu_nal) {
         av_log(avctx, AV_LOG_ERROR,
                "Dolby Vision profile 5 frame has no RPU for required GPU mapping\n");
         return AVERROR_INVALIDDATA;
@@ -700,6 +749,13 @@ static av_cold int mediacodec_init_decoder(AVCodecContext *avctx,
     }
 
     ff_AMediaFormat_setString(format, "mime", codec_mime);
+    if (s->dovi_fel_layer) {
+        // Select and configure for Main 10 even if the container omitted
+        // profile information for the dependent HEVC stream.
+        avctx->profile = AV_PROFILE_HEVC_MAIN_10;
+        format_profile = ff_AMediaCodecProfile_getProfileFromAVCodecContext(avctx);
+        ff_AMediaFormat_setInt32(format, "allow-frame-drop", 0);
+    }
     if (format_profile >= 0)
         ff_AMediaFormat_setInt32(format, "profile", format_profile);
 
@@ -724,6 +780,7 @@ static av_cold int mediacodec_init_decoder(AVCodecContext *avctx,
     s->ctx->delay_flush = s->delay_flush;
     s->ctx->use_ndk_codec = s->use_ndk_codec;
     s->ctx->native_dovi = native_dovi;
+    s->ctx->dovi_fel = s->dovi_fel_layer != DOVI_FEL_NONE;
 
     if ((ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format)) < 0) {
         s->ctx = NULL;
@@ -733,6 +790,43 @@ static av_cold int mediacodec_init_decoder(AVCodecContext *avctx,
 done:
     ff_AMediaFormat_delete(format);
     return ret;
+}
+
+static av_cold int mediacodec_init_fel_base_bsf(AVCodecContext *avctx)
+{
+    MediaCodecContext *s = avctx->priv_data;
+    const AVBitStreamFilter *filter = av_bsf_get_by_name("dovi_split");
+    int ret;
+
+    if (!filter)
+        return AVERROR_BSF_NOT_FOUND;
+    ret = av_bsf_alloc(filter, &s->fel_base_bsf);
+    if (ret < 0)
+        return ret;
+    ret = av_opt_set(s->fel_base_bsf->priv_data, "mode", "bl_rpu", 0);
+    if (ret < 0)
+        return ret;
+    // ff_decode_get_packet returns Annex B after hevc_mp4toannexb.
+    s->fel_base_bsf->par_in->codec_type = AVMEDIA_TYPE_VIDEO;
+    s->fel_base_bsf->par_in->codec_id = AV_CODEC_ID_HEVC;
+    s->fel_base_bsf->time_base_in = avctx->pkt_timebase;
+    return av_bsf_init(s->fel_base_bsf);
+}
+
+static int mediacodec_fel_input_supported(AVCodecContext *avctx,
+                                          const AVDOVIDecoderConfigurationRecord *dovi)
+{
+    const MediaCodecContext *s = avctx->priv_data;
+    if (avctx->codec_id != AV_CODEC_ID_HEVC || s->dovi_sink_support == 1 ||
+        s->dovi_gpu_mapping_support != 1)
+        return 0;
+    if (!dovi)
+        return 1;
+    if (dovi->dv_profile != 7)
+        return 0;
+    if (s->dovi_fel_layer == DOVI_FEL_EL)
+        return dovi->el_present_flag && !dovi->bl_present_flag;
+    return mediacodec_dovi_has_compatible_base_layer(avctx, dovi);
 }
 
 static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
@@ -755,7 +849,20 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      * identified a compatible output sink. Raw profile 5 may instead use the
      * regular HEVC decoder only when the caller can preserve its samples and
      * apply the parsed RPU metadata in a GPU renderer. */
-    if (dovi && s->dovi_sink_support != 1) {
+    if (s->dovi_fel_layer) {
+        if (!mediacodec_fel_input_supported(avctx, dovi)) {
+            av_log(avctx, AV_LOG_ERROR, "Invalid Profile 7 FEL %s input or output\n",
+                   s->dovi_fel_layer == DOVI_FEL_EL ? "EL" : "BL");
+            return AVERROR(ENOSYS);
+        }
+        decoder_dovi = NULL;
+        s->delay_flush = 0;
+        if (s->dovi_fel_layer == DOVI_FEL_BL) {
+            ret = mediacodec_init_fel_base_bsf(avctx);
+            if (ret < 0)
+                goto fail;
+        }
+    } else if (dovi && s->dovi_sink_support != 1) {
         if (!mediacodec_dovi_has_compatible_base_layer(avctx, dovi)) {
             if (s->dovi_gpu_mapping_support != 1 ||
                 !mediacodec_dovi_can_gpu_map(avctx, dovi)) {
@@ -782,8 +889,9 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
         goto fail;
 
     s->ctx->require_dovi_mapping =
-        !s->ctx->native_dovi && s->dovi_gpu_mapping_support == 1 && dovi &&
-        mediacodec_dovi_can_gpu_map(avctx, dovi);
+        s->ctx->dovi_fel ||
+        (!s->ctx->native_dovi && s->dovi_gpu_mapping_support == 1 && dovi &&
+         mediacodec_dovi_can_gpu_map(avctx, dovi));
 
 #if CONFIG_HEVC_MEDIACODEC_DECODER
     if (avctx->codec_id == AV_CODEC_ID_HEVC && !s->ctx->native_dovi) {
@@ -799,6 +907,8 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
         s->dovi_ctx.logctx = avctx;
         if (dovi)
             s->dovi_ctx.cfg = *dovi;
+        else if (s->dovi_fel_layer)
+            s->dovi_ctx.cfg.dv_profile = 7;
     }
 #endif
 
@@ -853,7 +963,12 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
         return ret;
 
     /* feed decoder */
+    int64_t deadline = s->dovi_fel_layer ? av_gettime_relative() + 500000 : 0;
     while (1) {
+        if (deadline && av_gettime_relative() >= deadline) {
+            av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL MediaCodec stalled\n");
+            return AVERROR(ETIMEDOUT);
+        }
         if (s->ctx->current_input_buffer < 0 && !s->ctx->draining) {
             /* poll for input space */
             index = ff_AMediaCodec_dequeueInputBuffer(s->ctx->codec, 0);
@@ -917,6 +1032,19 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
             return ret;
         }
 
+        if (s->fel_base_bsf) {
+            ret = av_bsf_send_packet(s->fel_base_bsf, &s->buffered_pkt);
+            if (ret < 0) {
+                av_packet_unref(&s->buffered_pkt);
+                return ret;
+            }
+            ret = av_bsf_receive_packet(s->fel_base_bsf, &s->buffered_pkt);
+            if (ret == AVERROR(EAGAIN))
+                continue;
+            if (ret < 0)
+                return ret;
+        }
+
 #if CONFIG_HEVC_MEDIACODEC_DECODER
         if (frame_props) {
             ret = mediacodec_extract_hevc_metadata(avctx, s,
@@ -939,6 +1067,8 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
     MediaCodecContext *s = avctx->priv_data;
 
     av_packet_unref(&s->buffered_pkt);
+    if (s->fel_base_bsf)
+        av_bsf_flush(s->fel_base_bsf);
 
 #if CONFIG_HEVC_MEDIACODEC_DECODER
     if (avctx->codec_id == AV_CODEC_ID_HEVC) {
@@ -980,6 +1110,13 @@ static const AVOption ff_mediacodec_vdec_options[] = {
     { "dovi_gpu_mapping_support", "Whether the output path can preserve raw Dolby Vision "
                                   "samples and apply parsed metadata on the GPU",
             OFFSET(dovi_gpu_mapping_support), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VD },
+    { "dovi_fel_layer", "Profile 7 FEL layer sent to an independent GPU Surface",
+            OFFSET(dovi_fel_layer), AV_OPT_TYPE_INT, {.i64 = DOVI_FEL_NONE},
+            DOVI_FEL_NONE, DOVI_FEL_EL, VD, .unit = "dovi_fel_layer" },
+    { "bl", "Base layer", 0, AV_OPT_TYPE_CONST, {.i64 = DOVI_FEL_BL},
+            0, 0, VD, .unit = "dovi_fel_layer" },
+    { "el", "Enhancement layer", 0, AV_OPT_TYPE_CONST, {.i64 = DOVI_FEL_EL},
+            0, 0, VD, .unit = "dovi_fel_layer" },
     { NULL }
 };
 

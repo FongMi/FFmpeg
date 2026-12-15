@@ -61,7 +61,8 @@
 int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx);
 
 char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile,
-                                            int encoder, const char **codec_mime,
+                                            int encoder, int require_hardware,
+                                            const char **codec_mime,
                                             void *log_ctx);
 
 typedef struct FFAMediaFormat FFAMediaFormat;
