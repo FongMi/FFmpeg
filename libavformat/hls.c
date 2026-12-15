@@ -292,6 +292,7 @@ typedef struct HLSContext {
     AVIOInterruptCB *interrupt_callback;
     AVDictionary *avio_opts;
     AVDictionary *seg_format_opts;
+    char *decryption_keys;
     char *allowed_extensions;
     char *allowed_segment_extensions;
     int extension_picky;
@@ -3361,6 +3362,18 @@ static int hls_close(AVFormatContext *s)
     return 0;
 }
 
+static int set_segment_options(const HLSContext *c, const AVInputFormat *fmt,
+                               AVDictionary **options)
+{
+    int ret = av_dict_copy(options, c->seg_format_opts, 0);
+
+    if (ret < 0 || !c->decryption_keys || !fmt || !av_match_name("mov", fmt->name))
+        return ret;
+
+    return av_dict_set(options, "decryption_keys", c->decryption_keys,
+                       AV_DICT_DONT_OVERWRITE);
+}
+
 static int hls_read_header(AVFormatContext *s)
 {
     HLSContext *c = s->priv_data;
@@ -3480,7 +3493,9 @@ static int hls_read_header(AVFormatContext *s)
         highest_cur_seq_no = FFMAX(highest_cur_seq_no, pls->cur_seq_no);
     }
 
-    av_dict_set(&c->seg_format_opts, "prefer_hls_mpegts_pts", "1", 0);
+    ret = av_dict_set(&c->seg_format_opts, "prefer_hls_mpegts_pts", "1", 0);
+    if (ret < 0)
+        return ret;
 
     /* Open the demuxer for each playlist */
     for (i = 0; i < c->n_playlists; i++) {
@@ -3640,9 +3655,10 @@ static int hls_read_header(AVFormatContext *s)
         if ((ret = ff_copy_whiteblacklists(pls->ctx, s)) < 0)
             return ret;
 
-        av_dict_copy(&options, c->seg_format_opts, 0);
-
-        ret = avformat_open_input(&pls->ctx, initial_url, in_fmt, &options);
+        ff_copy_cenc_key_callback(pls->ctx, s);
+        ret = set_segment_options(c, in_fmt, &options);
+        if (ret >= 0)
+            ret = avformat_open_input(&pls->ctx, initial_url, in_fmt, &options);
         av_dict_free(&options);
         if (ret < 0)
             return ret;
@@ -4381,6 +4397,8 @@ static const AVOption hls_options[] = {
         OFFSET(ca_file), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS},
     {"tls_verify", "Verify certificates for HLS ad probes",
         OFFSET(tls_verify), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, FLAGS},
+    {"decryption_keys", "Media decryption keys by KID (hex)",
+        OFFSET(decryption_keys), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS},
     {"seg_format_options", "Set options for segment demuxer",
         OFFSET(seg_format_opts), AV_OPT_TYPE_DICT, {.str = NULL}, 0, 0, FLAGS},
     {"seg_max_retry", "Maximum number of times to reload a segment on error.",

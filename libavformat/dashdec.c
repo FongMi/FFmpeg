@@ -2092,6 +2092,7 @@ static int reopen_demux_for_component(AVFormatContext *s, struct representation 
     if (ret < 0)
         goto end;
 
+    ff_copy_cenc_key_callback(ctx, s);
     ret = avformat_open_input(&ctx, "", NULL, &opts);
     if (ret < 0)
         goto end;
@@ -2676,6 +2677,7 @@ static const AVOption dash_options[] = {
         {.str = "aac,cmfa,cmfv,m4a,m4s,m4v,mov,mp4,webm,ts"},
         INT_MIN, INT_MAX, FLAGS},
     { "cenc_decryption_key", "Media default decryption key (hex)", OFFSET(cenc_decryption_key), AV_OPT_TYPE_STRING, {.str = NULL}, INT_MIN, INT_MAX, .flags = FLAGS },
+    { "decryption_keys", "Media decryption keys by KID (hex)", OFFSET(cenc_decryption_keys), AV_OPT_TYPE_STRING, {.str = NULL}, INT_MIN, INT_MAX, .flags = FLAGS },
     { "cenc_decryption_keys", "Media decryption keys by KID (hex)", OFFSET(cenc_decryption_keys), AV_OPT_TYPE_STRING, {.str = NULL}, INT_MIN, INT_MAX, .flags = FLAGS },
     { "max_reload", "Maximum number of manifest reloads in get_current_fragment() before giving up",
         OFFSET(max_reload), AV_OPT_TYPE_INT, { .i64 = 100 }, 0, INT_MAX, FLAGS },

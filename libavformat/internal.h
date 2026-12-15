@@ -130,11 +130,19 @@ typedef struct FFFormatContext {
      * scoped to this context.
      */
     struct CurlLoop *curl_loop;
+    AVCencKeyCallback cenc_key_callback;
+    void *cenc_key_opaque;
 } FFFormatContext;
 
 static av_always_inline FFFormatContext *ffformatcontext(AVFormatContext *s)
 {
     return (FFFormatContext*)s;
+}
+
+static inline void ff_copy_cenc_key_callback(AVFormatContext *dst, AVFormatContext *src)
+{
+    FFFormatContext *sc = ffformatcontext(src);
+    avformat_set_cenc_key_callback(dst, sc->cenc_key_callback, sc->cenc_key_opaque);
 }
 
 typedef struct FFStream {

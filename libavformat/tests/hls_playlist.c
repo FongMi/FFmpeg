@@ -123,6 +123,36 @@ end:
     return ret;
 }
 
+static int check_segment_keys(void)
+{
+    const AVInputFormat mov = { .name = "mov,mp4" };
+    const AVInputFormat ts  = { .name = "mpegts" };
+    char keys[] = "01=02:03=04";
+    HLSContext hls = { .decryption_keys = keys };
+    const AVDictionaryEntry *entry;
+    AVDictionary *opts = NULL;
+    int ret = 1;
+
+    if (set_segment_options(&hls, &ts, &opts) < 0 || opts ||
+        set_segment_options(&hls, &mov, &opts) < 0)
+        goto end;
+    entry = av_dict_get(opts, "decryption_keys", NULL, 0);
+    if (!entry || strcmp(entry->value, hls.decryption_keys))
+        goto end;
+
+    av_dict_free(&opts);
+    if (av_dict_set(&hls.seg_format_opts, "decryption_keys", "05=06", 0) < 0 ||
+        set_segment_options(&hls, &mov, &opts) < 0)
+        goto end;
+    entry = av_dict_get(opts, "decryption_keys", NULL, 0);
+    ret = !entry || strcmp(entry->value, "05=06");
+
+end:
+    av_dict_free(&opts);
+    av_dict_free(&hls.seg_format_opts);
+    return ret;
+}
+
 static int check_padded_probe(void)
 {
     static const char playlist[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n";
@@ -657,6 +687,10 @@ int main(void)
         { "#EXT-X-SKIP:SKIPPED-SEGMENTS=1", 0, 0 },
     };
 
+    if (check_segment_keys()) {
+        fprintf(stderr, "HLS segment decryption options mismatch\n");
+        return 1;
+    }
     if (check_image_wrapped_mpegts()) {
         fprintf(stderr, "HLS PNG MPEG-TS recognition mismatch\n");
         return 1;
