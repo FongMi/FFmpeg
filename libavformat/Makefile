@@ -811,6 +811,7 @@ TESTPROGS-$(CONFIG_AU_MUXER)             += auenc
 TESTPROGS-$(CONFIG_OGG_MUXER)            += ogg_pages
 
 TESTPROGS-$(CONFIG_MMTTLV_DEMUXER)       += mmtp
+TESTPROGS-$(CONFIG_MOV_DEMUXER)          += mov_cenc
 TESTPROGS-$(CONFIG_MPEGTS_DEMUXER)       += mpegts
 
 TOOLS     = aviocat                                                     \

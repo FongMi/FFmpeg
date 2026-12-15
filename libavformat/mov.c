@@ -8619,6 +8619,7 @@ static int mov_read_dfla(MOVContext *c, AVIOContext *pb, MOVAtom atom)
 }
 
 static int get_key_from_kid(uint8_t* out, int len, MOVContext *c, AVEncryptionInfo *sample) {
+    const FFFormatContext *s = ffformatcontext(c->fc);
     AVDictionaryEntry *key_entry_hex;
     char kid_hex[16*2+1];
 
@@ -8627,8 +8628,7 @@ static int get_key_from_kid(uint8_t* out, int len, MOVContext *c, AVEncryptionIn
         return -1;
     }
 
-    if (!c->decryption_keys) {
-        av_assert0(c->decryption_default_key);
+    if (!c->decryption_keys && c->decryption_default_key) {
         memcpy(out, c->decryption_default_key, len);
         return 0;
     }
@@ -8641,12 +8641,15 @@ static int get_key_from_kid(uint8_t* out, int len, MOVContext *c, AVEncryptionIn
     ff_data_to_hex(kid_hex, sample->key_id, 16, 1);
     key_entry_hex = av_dict_get(c->decryption_keys, kid_hex, NULL, AV_DICT_DONT_STRDUP_KEY|AV_DICT_DONT_STRDUP_VAL);
     if (!key_entry_hex) {
-        if (!c->decryption_default_key) {
-            av_log(c->fc, AV_LOG_ERROR, "unable to find KID %s\n", kid_hex);
-            return -1;
+        if (c->decryption_default_key) {
+            memcpy(out, c->decryption_default_key, len);
+            return 0;
         }
-        memcpy(out, c->decryption_default_key, len);
-        return 0;
+        if (s->cenc_key_callback)
+            return s->cenc_key_callback(s->cenc_key_opaque, sample->key_id, out);
+
+        av_log(c->fc, AV_LOG_ERROR, "unable to find KID %s\n", kid_hex);
+        return AVERROR_INVALIDDATA;
     }
     if (strlen(key_entry_hex->value) != len*2) {
         return -1;
@@ -9017,7 +9020,8 @@ static int cenc_filter(MOVContext *mov, AVStream* st, MOVStreamContext *sc, AVPa
             return AVERROR_INVALIDDATA;
         }
 
-        if (mov->decryption_keys || mov->decryption_default_key) {
+        if (mov->decryption_keys || mov->decryption_default_key ||
+            ffformatcontext(mov->fc)->cenc_key_callback) {
             return cenc_decrypt(mov, sc, encrypted_sample, pkt->data, pkt->size);
         } else {
             size_t size;

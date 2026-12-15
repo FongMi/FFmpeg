@@ -2426,6 +2426,24 @@ int av_probe_input_buffer(AVIOContext *pb, const AVInputFormat **fmt,
 int avformat_open_input(AVFormatContext **ps, const char *url,
                         const AVInputFormat *fmt, AVDictionary **options);
 
+#define AVFORMAT_CENC_KEY_CALLBACK 1
+
+/**
+ * Resolve the 16-byte content key for a CENC key ID.
+ * Return zero and fill key on success, or a negative AVERROR code on failure.
+ */
+typedef int (*AVCencKeyCallback)(void *opaque, const uint8_t kid[16],
+                                uint8_t key[16]);
+
+/**
+ * Set a key resolver before avformat_open_input(), or pass NULL to disable it.
+ * The MOV demuxer, including when opened by DASH or HLS, first checks for
+ * a matching key ID, then a default key, and finally calls the resolver.
+ * The caller must keep opaque valid until avformat_close_input() returns.
+ */
+void avformat_set_cenc_key_callback(AVFormatContext *s,
+                                   AVCencKeyCallback callback, void *opaque);
+
 /**
  * Read packets of a media file to get stream information. This
  * is useful for file formats with no headers such as MPEG. This
