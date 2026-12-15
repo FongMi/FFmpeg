@@ -59,6 +59,7 @@
 
 #define INITIAL_BUFFER_SIZE 32768
 
+#define MAX_HEADER_PADDING 8192
 #define MAX_FIELD_LEN 64
 #define MAX_CHARACTERISTICS_LEN 512
 
@@ -1170,6 +1171,34 @@ static int64_t parse_segment_duration(const char *value)
     return seconds * AV_TIME_BASE + microseconds;
 }
 
+static int read_playlist_header(AVIOContext *in)
+{
+    int c = avio_r8(in);
+
+    if (c == 0xef) {
+        if (avio_rb16(in) != 0xbbbf)
+            goto invalid;
+        c = avio_r8(in);
+    }
+
+    /* Some servers prepend whitespace, even across line boundaries. */
+    for (int i = 0; i < MAX_HEADER_PADDING && av_isspace(c); i++)
+        c = avio_r8(in);
+    for (const char *p = "#EXTM3U"; *p; p++) {
+        if (c != *p)
+            goto invalid;
+        c = avio_r8(in);
+    }
+    for (int i = 0; i <= MAX_HEADER_PADDING && av_isspace(c); i++) {
+        if (c == '\r' || c == '\n')
+            return 0;
+        c = avio_r8(in);
+    }
+
+invalid:
+    return in->error < 0 ? in->error : AVERROR_INVALIDDATA;
+}
+
 static int parse_playlist(HLSContext *c, const char *url,
                           struct playlist *pls, AVIOContext *in)
 {
@@ -1237,11 +1266,9 @@ static int parse_playlist(HLSContext *c, const char *url,
     if (av_opt_get(in, "location", AV_OPT_SEARCH_CHILDREN, &new_url) >= 0)
         url = new_url;
 
-    ff_get_chomp_line(in, line, sizeof(line));
-    if (strcmp(line, "#EXTM3U")) {
-        ret = AVERROR_INVALIDDATA;
+    ret = read_playlist_header(in);
+    if (ret < 0)
         goto fail;
-    }
 
     if (pls) {
         prev_start_seq_no = pls->start_seq_no;
@@ -4276,9 +4303,13 @@ static int hls_read_seek(AVFormatContext *s, int stream_index,
 
 static int hls_probe(const AVProbeData *p)
 {
-    /* Require #EXTM3U at the start, and either one of the ones below
-     * somewhere for a proper match. */
-    if (strncmp(p->buf, "#EXTM3U", 7))
+    FFIOContext io;
+
+    if (p->buf_size < 8 ||
+        (p->buf[0] != '#' && p->buf[0] != 0xef && !av_isspace(p->buf[0])))
+        return 0;
+    ffio_init_read_context(&io, p->buf, p->buf_size);
+    if (read_playlist_header(&io.pub) < 0)
         return 0;
 
     if (strstr(p->buf, "#EXT-X-STREAM-INF:")     ||

@@ -123,6 +123,90 @@ end:
     return ret;
 }
 
+static int check_padded_probe(void)
+{
+    static const char playlist[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n";
+    uint8_t buf[2048 + sizeof(playlist) + AVPROBE_PADDING_SIZE] = { 0 };
+    AVProbeData pd = { .filename = "", .buf = buf, .buf_size = 2048,
+                       .mime_type = "application/vnd.apple.mpegurl" };
+    int score = AVPROBE_SCORE_RETRY;
+
+    /* A first probe may end before the playlist header. */
+    for (int i = 0; i < pd.buf_size; i += 4)
+        memcpy(buf + i, "\t \r\n", 4);
+    if (av_probe_input_format2(&pd, 1, &score))
+        return 1;
+    memcpy(buf + pd.buf_size, playlist, sizeof(playlist));
+    pd.buf_size += sizeof(playlist) - 1;
+    return av_probe_input_format2(&pd, 1, &score) != av_find_input_format("hls");
+}
+
+static int read_header_byte(void *opaque, uint8_t *buf, int size)
+{
+    const char **p = opaque;
+
+    if (!**p)
+        return AVERROR_EXIT;
+    *buf = *(*p)++;
+    return 1;
+}
+
+static int check_header_io(void)
+{
+    const char *p = "\xef\xbb\xbf \n#EXTM3U\n#EXT";
+    uint8_t buf[1];
+    FFIOContext io;
+
+    ffio_init_context(&io, buf, sizeof(buf), 0, &p, read_header_byte, NULL, NULL);
+    if (read_playlist_header(&io.pub) < 0 || avio_r8(&io.pub) != '#')
+        return 1;
+    p = "\xef\xbb";
+    ffio_init_context(&io, buf, sizeof(buf), 0, &p, read_header_byte, NULL, NULL);
+    return read_playlist_header(&io.pub) != AVERROR_EXIT;
+}
+
+static int check_header(const char *header, int padding, int valid)
+{
+    static const char body[] = "\r\n#EXT-X-TARGETDURATION:4\n"
+                               "#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n";
+    uint8_t buf[MAX_HEADER_PADDING + sizeof(body) + AVPROBE_PADDING_SIZE + 32] = { 0 };
+    AVProbeData pd = { .filename = "https://test.invalid/list.m3u8", .buf = buf };
+    AVFormatContext *format = avformat_alloc_context();
+    HLSContext hls = { .ctx = format };
+    FFIOContext io;
+    int ret = 1;
+
+    if (!format)
+        return 1;
+    format->priv_data = &hls;
+    memset(buf, ' ', padding);
+    pd.buf_size = padding + snprintf((char *)buf + padding, sizeof(buf) - padding,
+                                     "%s%s", header, body);
+    if (!!hls_probe(&pd) != valid)
+        goto end;
+    pd.filename = "https://test.invalid/video.mp4";
+    if (hls_probe(&pd))
+        goto end;
+    pd.mime_type = "application/vnd.apple.mpegurl";
+    if (!!hls_probe(&pd) != valid)
+        goto end;
+    ffio_init_read_context(&io, buf, pd.buf_size);
+    ret = parse_playlist(&hls, pd.filename, NULL, &io.pub);
+    if (valid)
+        ret = ret < 0 || hls.n_playlists != 1 || hls.playlists[0]->n_segments != 1 ||
+              strcmp(hls.playlists[0]->segments[0]->url, "https://test.invalid/seg.ts");
+    else
+        ret = ret != AVERROR_INVALIDDATA;
+
+end:
+    free_playlist_list(&hls);
+    free_variant_list(&hls);
+    free_rendition_list(&hls);
+    format->priv_data = NULL;
+    avformat_free_context(format);
+    return ret;
+}
+
 static int check_live_playlist(void)
 {
     static const char manifest[] =
@@ -575,6 +659,18 @@ int main(void)
 
     if (check_image_wrapped_mpegts()) {
         fprintf(stderr, "HLS PNG MPEG-TS recognition mismatch\n");
+        return 1;
+    }
+    if (check_padded_probe() || check_header_io() ||
+        check_header("#EXTM3U", 0, 1) ||
+        check_header("\xef\xbb\xbf#EXTM3U", 0, 1) ||
+        check_header("\xef\xbb\xbf \t\r\n#EXTM3U", 0, 1) ||
+        check_header("#EXTM3U \t", MAX_HEADER_PADDING, 1) ||
+        check_header("#EXTM3U", MAX_HEADER_PADDING + 1, 0) ||
+        check_header("#EXTM3U8", 0, 0) ||
+        check_header("\xef\xbb#EXTM3U", 0, 0) ||
+        check_header("not a playlist\n#EXTM3U", 0, 0)) {
+        fprintf(stderr, "HLS header recognition mismatch\n");
         return 1;
     }
     if (check_ad_timeline()) {
