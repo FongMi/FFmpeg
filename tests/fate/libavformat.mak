@@ -156,10 +156,14 @@ fate-dash: libavformat/tests/dash$(EXESUF)
 fate-dash: CMD = run libavformat/tests/dash$(EXESUF)
 fate-dash: CMP = null
 
-FATE_LIBAVFORMAT-$(CONFIG_MOV_DEMUXER) += fate-mov_bv2c
+FATE_LIBAVFORMAT-$(CONFIG_MOV_DEMUXER) += fate-mov_bv2c fate-mov_cenc
 fate-mov_bv2c: libavformat/tests/mov_bv2c$(EXESUF)
 fate-mov_bv2c: CMD = run libavformat/tests/mov_bv2c$(EXESUF)
 fate-mov_bv2c: CMP = null
+
+fate-mov_cenc: libavformat/tests/mov_cenc$(EXESUF)
+fate-mov_cenc: CMD = run libavformat/tests/mov_cenc$(EXESUF)
+fate-mov_cenc: CMP = null
 
 FATE_LIBAVFORMAT += $(FATE_LIBAVFORMAT-yes)
 FATE-$(CONFIG_AVFORMAT) += $(FATE_LIBAVFORMAT)

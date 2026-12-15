@@ -300,6 +300,7 @@ This demuxer accepts the following option:
 Default 16-byte key, in hex, to decrypt files encrypted using ISO Common Encryption (CENC/AES-128 CTR; ISO/IEC 23001-7).
 
 @item cenc_decryption_keys
+@itemx decryption_keys
 Dictionary of 16-byte key ID => 16-byte key, both in hex, to decrypt files encrypted using ISO Common Encryption
 (CENC/AES-128 CTR; ISO/IEC 23001-7).
 
@@ -612,6 +613,11 @@ Enabled by default for HTTP/1.1 servers.
 @item http_seekable
 Use HTTP partial requests for downloading HTTP segments.
 0 = disable, 1 = enable, -1 = auto, Default is auto.
+
+@item decryption_keys
+Set CENC decryption keys for MOV/MP4 segments as a colon-separated list of
+@code{key_id=key} pairs. Both values are 16 bytes in hexadecimal. An explicit
+@code{decryption_keys} entry in @option{seg_format_options} takes precedence.
 
 @item seg_format_options
 Set options for the demuxer of media segments using a list of key=value pairs separated by @code{:}.

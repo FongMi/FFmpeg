@@ -228,6 +228,14 @@ static av_always_inline int is_id3v2_format(const AVInputFormat *fmt) {
     return ffifmt(fmt)->flags_internal & FF_INFMT_FLAG_ID3V2_AUTO;
 }
 
+void avformat_set_cenc_key_callback(AVFormatContext *s,
+                                   AVCencKeyCallback callback, void *opaque)
+{
+    FFFormatContext *sc = ffformatcontext(s);
+    sc->cenc_key_callback = callback;
+    sc->cenc_key_opaque   = opaque;
+}
+
 int avformat_open_input(AVFormatContext **ps, const char *filename,
                         const AVInputFormat *fmt, AVDictionary **options)
 {

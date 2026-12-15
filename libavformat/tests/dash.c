@@ -239,6 +239,18 @@ end:
 }
 #endif
 
+static int test_decryption_keys(void)
+{
+    DASHContext dash = { .class = &dash_class };
+    int ret = av_opt_set(&dash, "decryption_keys", "01=02:03=04", 0) < 0 ||
+              !dash.cenc_decryption_keys || strcmp(dash.cenc_decryption_keys, "01=02:03=04") ||
+              av_opt_set(&dash, "cenc_decryption_keys", "05=06", 0) < 0 ||
+              !dash.cenc_decryption_keys || strcmp(dash.cenc_decryption_keys, "05=06");
+
+    av_opt_free(&dash);
+    return ret;
+}
+
 int main(void)
 {
     AVFormatContext *format = avformat_alloc_context();
@@ -250,7 +262,7 @@ int main(void)
     int cancelled = 1;
     int ret = 1;
 
-    if (!format || !pkt)
+    if (!format || !pkt || test_decryption_keys())
         goto end;
 #if CONFIG_WAV_DEMUXER && CONFIG_FILE_PROTOCOL
     if (test_single_file(pkt))
