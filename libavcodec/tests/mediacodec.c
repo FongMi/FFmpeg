@@ -21,6 +21,7 @@
 
 #include "libavutil/avassert.h"
 #include "libavutil/mem.h"
+#include "libavutil/opt.h"
 #include "libavcodec/codec_internal.h"
 #include "libavcodec/internal.h"
 #include "libavcodec/mediacodecdec_common.h"
@@ -120,7 +121,8 @@ static int release_output(FFAMediaCodec *codec, size_t index, int render)
     return 0;
 }
 
-static void check_dovi_output(bool has_rpu, int expected)
+static void check_dovi_output(bool fel, bool submitted, bool has_rpu,
+                              int expected)
 {
     static const FFCodec output_codec = {
         .p.type = AVMEDIA_TYPE_VIDEO,
@@ -138,6 +140,7 @@ static void check_dovi_output(bool has_rpu, int expected)
         .surface = (void *)&test,
         .refcount = 1,
         .require_dovi_mapping = true,
+        .dovi_fel = fel,
     };
     AVPacket frame_props = { .pts = AV_NOPTS_VALUE };
     AVCodecInternal internal = { .last_pkt_props = &frame_props };
@@ -152,19 +155,73 @@ static void check_dovi_output(bool has_rpu, int expected)
     AVFrame *frame = av_frame_alloc();
 
     av_assert0(frame && !ff_mutex_init(&s.output_mutex, NULL));
-    if (has_rpu)
-        av_assert0(av_frame_new_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, 1));
-    av_assert0(ff_mediacodec_dec_send(&avctx, &s, &pkt, frame, false) == 3);
-    av_frame_unref(frame);
+    if (submitted) {
+        frame->chroma_location = AVCHROMA_LOC_LEFT;
+        if (has_rpu)
+            av_assert0(av_frame_new_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, 1));
+        av_assert0(ff_mediacodec_dec_send(&avctx, &s, &pkt, frame, false) == 3);
+        av_frame_unref(frame);
+    }
 
     av_assert0(ff_mediacodec_dec_receive(&avctx, &s, frame, false) == expected);
     if (!expected) {
-        av_assert0(frame->pts == 42);
+        av_assert0(frame->pts == 42 && frame->chroma_location == AVCHROMA_LOC_LEFT);
         av_assert0(!!av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA) == has_rpu);
     }
     av_frame_free(&frame);
     av_assert0(test.released == 1 && !s.packet_props_count);
     ff_mutex_destroy(&s.output_mutex);
+}
+
+static void check_decoder_options(const char *driver, const char *component)
+{
+    const AVCodec *codec = avcodec_find_decoder_by_name(driver);
+    AVCodecContext *ctx;
+    uint8_t *name = NULL;
+    int64_t mode;
+
+    if (!codec)
+        return;
+
+    ctx = avcodec_alloc_context3(codec);
+    av_assert0(ctx);
+    av_assert0(!av_opt_get(ctx, "codec_name", AV_OPT_SEARCH_CHILDREN, &name));
+    av_assert0(!name || !*name);
+    av_freep(&name);
+    av_assert0(!av_opt_set(ctx, "codec_name", component, AV_OPT_SEARCH_CHILDREN));
+    av_assert0(!av_opt_get(ctx, "codec_name", AV_OPT_SEARCH_CHILDREN, &name));
+    av_assert0(name && !strcmp((const char *)name, component));
+    av_freep(&name);
+    av_assert0(!av_opt_get(ctx, "codec_component", AV_OPT_SEARCH_CHILDREN, &name));
+    av_assert0(!name || !*name);
+    av_assert0(av_opt_set(ctx, "codec_component", component,
+                          AV_OPT_SEARCH_CHILDREN) == AVERROR(EINVAL));
+    av_free(name);
+    av_assert0(!av_opt_get_int(ctx, "codec_mode", AV_OPT_SEARCH_CHILDREN, &mode));
+    av_assert0(mode == FF_MEDIACODEC_MODE_AUTO);
+    av_assert0(!av_opt_set(ctx, "codec_mode", "hardware", AV_OPT_SEARCH_CHILDREN));
+    av_assert0(!av_opt_get_int(ctx, "codec_mode", AV_OPT_SEARCH_CHILDREN, &mode));
+    av_assert0(mode == FF_MEDIACODEC_MODE_HARDWARE);
+    av_assert0(!av_opt_set(ctx, "codec_mode", "software", AV_OPT_SEARCH_CHILDREN));
+    av_assert0(!av_opt_get_int(ctx, "codec_mode", AV_OPT_SEARCH_CHILDREN, &mode));
+    av_assert0(mode == FF_MEDIACODEC_MODE_SOFTWARE);
+    avcodec_free_context(&ctx);
+}
+
+static void check_decoder_class(void)
+{
+    av_assert0(ff_mediacodec_get_decoder_class("OMX.google.h264.decoder", 0, 0) ==
+               FF_MEDIACODEC_MODE_SOFTWARE);
+    av_assert0(ff_mediacodec_get_decoder_class("c2.android.aac.decoder", 0, 0) ==
+               FF_MEDIACODEC_MODE_SOFTWARE);
+    av_assert0(ff_mediacodec_get_decoder_class("c2.google.avc.decoder", 0, 0) ==
+               FF_MEDIACODEC_MODE_SOFTWARE);
+    av_assert0(ff_mediacodec_get_decoder_class("OMX.vendor.h264.decoder", 0, 0) ==
+               FF_MEDIACODEC_MODE_AUTO);
+    av_assert0(ff_mediacodec_get_decoder_class("OMX.vendor.h264.decoder", 0, 1) ==
+               FF_MEDIACODEC_MODE_SOFTWARE);
+    av_assert0(ff_mediacodec_get_decoder_class("OMX.google.h264.decoder", 1, 0) ==
+               FF_MEDIACODEC_MODE_HARDWARE);
 }
 
 static void check_audio_stall(void)
@@ -252,9 +309,15 @@ int main(void)
     av_packet_unref(&pkt);
     ff_mutex_destroy(&s.output_mutex);
 
+    check_decoder_options("aac_mediacodec", "c2.android.aac.decoder");
+    check_decoder_options("h264_mediacodec", "c2.android.avc.decoder");
+    check_decoder_class();
     check_audio_stall();
 
-    check_dovi_output(false, AVERROR_INVALIDDATA);
-    check_dovi_output(true, 0);
+    check_dovi_output(true,  true,  false, 0);
+    check_dovi_output(true,  true,  true,  0);
+    check_dovi_output(true,  false, false, AVERROR_INVALIDDATA);
+    check_dovi_output(false, true,  false, AVERROR_INVALIDDATA);
+    check_dovi_output(false, true,  true,  0);
     return 0;
 }

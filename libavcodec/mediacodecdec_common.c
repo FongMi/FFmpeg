@@ -344,6 +344,7 @@ enum {
     COLOR_FormatYUV420Planar                              = 0x13,
     COLOR_FormatYUV420SemiPlanar                          = 0x15,
     COLOR_FormatYCbYCr                                    = 0x19,
+    COLOR_FormatYUVP010                                  = 0x36,
     COLOR_FormatAndroidOpaque                             = 0x7F000789,
     COLOR_QCOM_FormatYUV420SemiPlanar                     = 0x7fa30c00,
     COLOR_QCOM_FormatYUV420SemiPlanar32m                  = 0x7fa30c04,
@@ -1322,10 +1323,12 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
 }
 
 static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                          const char *mime, FFAMediaFormat *format)
+                                          const char *mime, FFAMediaFormat *format,
+                                          const char *codec_name)
 {
     int32_t profile;
     int32_t format_profile;
+    const int require_hardware = s->dovi_fel || s->hevc_hdr10plus;
     const char *codec_mime = mime;
 
     enum AVPixelFormat pix_fmt;
@@ -1355,6 +1358,15 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
         }
     }
 
+    if (s->dovi_fel && !s->surface) {
+        av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL requires a MediaCodec output Surface\n");
+        return AVERROR(ENOSYS);
+    }
+    if (s->dovi_fel && s->codec_mode == FF_MEDIACODEC_MODE_SOFTWARE) {
+        av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL requires hardware MediaCodec decoding\n");
+        return AVERROR(ENOSYS);
+    }
+
     profile = ff_AMediaCodecProfile_getProfileFromAVCodecContext(avctx);
     if (ff_AMediaFormat_getInt32(format, "profile", &format_profile))
         profile = format_profile;
@@ -1363,17 +1375,27 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
     }
 
     s->codec_name = ff_AMediaCodecList_getCodecNameByType(
-        mime, profile, 0, &codec_mime, avctx);
-    if (!s->codec_name && (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
+        mime, profile, 0, require_hardware, s->codec_mode, codec_name, &codec_mime, avctx);
+    if (!s->codec_name && !require_hardware &&
+        (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
         profile = -1;
         s->codec_name = ff_AMediaCodecList_getCodecNameByType(
-            mime, profile, 0, &codec_mime, avctx);
+            mime, profile, 0, 0, s->codec_mode, codec_name, &codec_mime, avctx);
     }
     if (!s->codec_name) {
+        if (codec_name) {
+            av_log(avctx, AV_LOG_ERROR, "No matching MediaCodec decoder %s for %s profile %d\n",
+                   codec_name, mime, profile);
+            return AVERROR(EINVAL);
+        }
+        if (s->codec_mode != FF_MEDIACODEC_MODE_AUTO) {
+            av_log(avctx, AV_LOG_ERROR, "No MediaCodec decoder in the requested class for %s\n", mime);
+            return AVERROR_DECODER_NOT_FOUND;
+        }
         av_log(avctx, AV_LOG_INFO, "Failed to getCodecNameByType(%s, %d)\n", mime, profile);
         // getCodecNameByType() can fail due to missing JVM, while NDK
         // mediacodec can be used without JVM.
-        if (!s->use_ndk_codec) {
+        if (!s->use_ndk_codec || require_hardware) {
             return AVERROR_EXTERNAL;
         }
     } else {
@@ -1398,21 +1420,46 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
 
     ff_AMediaFormat_setString(format, "mime", codec_mime);
 
+    if (s->dovi_fel && ff_Build_SDK_INT(avctx) >= 33)
+        ff_AMediaFormat_setInt32(format, "color-format", COLOR_FormatYUVP010);
+
     return 0;
 }
 
 static int mediacodec_dec_get_audio_codec(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                          const char *mime, FFAMediaFormat *format)
+                                          const char *mime, const char *codec_name)
 {
-    s->codec = ff_AMediaCodec_createDecoderByType(mime, s->use_ndk_codec);
+    char *name;
+
+    if (s->codec_mode != FF_MEDIACODEC_MODE_AUTO) {
+        s->codec_name = ff_AMediaCodecList_getCodecNameByType(
+            mime, -1, 0, 0, s->codec_mode, codec_name, NULL, avctx);
+        if (!s->codec_name) {
+            if (codec_name)
+                av_log(avctx, AV_LOG_ERROR, "MediaCodec decoder %s does not match the requested class for %s\n",
+                       codec_name, mime);
+            else
+                av_log(avctx, AV_LOG_ERROR, "No MediaCodec decoder in the requested class for %s\n", mime);
+            return AVERROR_DECODER_NOT_FOUND;
+        }
+        codec_name = s->codec_name;
+    }
+    if (codec_name)
+        s->codec = ff_AMediaCodec_createCodecByName(codec_name, s->use_ndk_codec);
+    else
+        s->codec = ff_AMediaCodec_createDecoderByType(mime, s->use_ndk_codec);
     if (!s->codec) {
-        av_log(avctx, AV_LOG_ERROR, "Failed to create media decoder for mime %s\n", mime);
+        av_log(avctx, AV_LOG_ERROR, "Failed to create media decoder for %s\n",
+               codec_name ? codec_name : mime);
         return AVERROR_EXTERNAL;
     }
 
-    s->codec_name = ff_AMediaCodec_getName(s->codec);
-    if (!s->codec_name) {
-        s->codec_name = av_strdup(mime);
+    name = ff_AMediaCodec_getName(s->codec);
+    if (name) {
+        av_free(s->codec_name);
+        s->codec_name = name;
+    } else if (!s->codec_name) {
+        s->codec_name = av_strdup(codec_name ? codec_name : mime);
         if (!s->codec_name)
             return AVERROR(ENOMEM);
     }
@@ -1421,7 +1468,8 @@ static int mediacodec_dec_get_audio_codec(AVCodecContext *avctx, MediaCodecDecCo
 }
 
 int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
-                           const char *mime, FFAMediaFormat *format)
+                           const char *mime, FFAMediaFormat *format,
+                           const char *codec_name)
 {
     int ret;
     int status;
@@ -1438,10 +1486,13 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
     }
     s->output_mutex_initialized = true;
 
+    if (codec_name && !*codec_name)
+        codec_name = NULL;
+
     if (avctx->codec_type == AVMEDIA_TYPE_AUDIO)
-        ret = mediacodec_dec_get_audio_codec(avctx, s, mime, format);
+        ret = mediacodec_dec_get_audio_codec(avctx, s, mime, codec_name);
     else if (avctx->codec_type == AVMEDIA_TYPE_VIDEO)
-        ret = mediacodec_dec_get_video_codec(avctx, s, mime, format);
+        ret = mediacodec_dec_get_video_codec(avctx, s, mime, format, codec_name);
     else
         av_assert0(0);
     if (ret < 0)
@@ -1700,13 +1751,17 @@ retry:
 
             props = mediacodec_packet_props_take(s, info.presentationTimeUs);
 
+            // Each FEL output must match a submitted packet. Only one layer
+            // needs to carry the RPU. Single-layer GPU mapping still needs
+            // the parsed metadata on every output.
             if (s->require_dovi_mapping &&
-                !mediacodec_packet_props_has_side_data(
-                    props, AV_FRAME_DATA_DOVI_METADATA)) {
+                (!props || (!s->dovi_fel &&
+                            !mediacodec_packet_props_has_side_data(
+                                props, AV_FRAME_DATA_DOVI_METADATA)))) {
                 av_log(avctx, AV_LOG_ERROR,
-                       "MediaCodec output at ts=%"PRId64 " has no Dolby Vision "
-                       "metadata required for GPU mapping\n",
-                       info.presentationTimeUs);
+                       "MediaCodec output at ts=%"PRId64 " lacks %s for GPU mapping\n",
+                       info.presentationTimeUs,
+                       props ? "Dolby Vision metadata" : "matching packet properties");
                 ff_AMediaCodec_releaseOutputBuffer(codec, index, 0);
                 mediacodec_packet_props_free(&props);
                 return AVERROR_INVALIDDATA;

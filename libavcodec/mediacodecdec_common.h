@@ -43,6 +43,8 @@ typedef struct MediaCodecPacketProps MediaCodecPacketProps;
 typedef struct MediaCodecDecContext {
 
     const AVClass *avclass;
+    enum FFMediaCodecMode codec_mode;
+    int hevc_hdr10plus;
     atomic_int refcount;
     atomic_int hw_buffer_count;
     AVMutex output_mutex;
@@ -87,6 +89,7 @@ typedef struct MediaCodecDecContext {
     bool use_ndk_codec;
     bool native_dovi;
     bool require_dovi_mapping;
+    bool dovi_fel; // The caller validates the RPU on the paired frames.
 
     MediaCodecPacketProps *pending_packet_props;
     MediaCodecPacketProps *packet_props_head;
@@ -101,7 +104,8 @@ void ff_mediacodec_dec_set_input_color(AVCodecContext *avctx,
 int ff_mediacodec_dec_init(AVCodecContext *avctx,
                            MediaCodecDecContext *s,
                            const char *mime,
-                           FFAMediaFormat *format);
+                           FFAMediaFormat *format,
+                           const char *codec_name);
 
 int ff_mediacodec_dec_send(AVCodecContext *avctx,
                            MediaCodecDecContext *s,

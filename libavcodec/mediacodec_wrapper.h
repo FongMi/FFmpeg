@@ -58,10 +58,21 @@
 
 #define FF_MEDIACODEC_MIME_DOLBY_VISION "video/dolby-vision"
 
+enum FFMediaCodecMode {
+    FF_MEDIACODEC_MODE_AUTO,
+    FF_MEDIACODEC_MODE_HARDWARE,
+    FF_MEDIACODEC_MODE_SOFTWARE,
+};
+
+enum FFMediaCodecMode ff_mediacodec_get_decoder_class(const char *name,
+                                                     int hardware, int software);
 int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx);
 
 char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile,
-                                            int encoder, const char **codec_mime,
+                                            int encoder, int require_hardware,
+                                            enum FFMediaCodecMode mode,
+                                            const char *preferred_codec,
+                                            const char **codec_mime,
                                             void *log_ctx);
 
 typedef struct FFAMediaFormat FFAMediaFormat;

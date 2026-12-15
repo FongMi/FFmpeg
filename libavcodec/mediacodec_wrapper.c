@@ -50,6 +50,7 @@ struct JNIAMediaCodecListFields {
     jmethodID get_supported_types_id;
     jmethodID is_encoder_id;
     jmethodID is_software_only_id;
+    jmethodID is_hardware_accelerated_id;
 
     jclass codec_capabilities_class;
     jfieldID color_formats_id;
@@ -75,6 +76,7 @@ static const struct FFJniField jni_amediacodeclist_mapping[] = {
         { "android/media/MediaCodecInfo", "getSupportedTypes", "()[Ljava/lang/String;", FF_JNI_METHOD, OFFSET(get_supported_types_id), 1 },
         { "android/media/MediaCodecInfo", "isEncoder", "()Z", FF_JNI_METHOD, OFFSET(is_encoder_id), 1 },
         { "android/media/MediaCodecInfo", "isSoftwareOnly", "()Z", FF_JNI_METHOD, OFFSET(is_software_only_id), 0 },
+        { "android/media/MediaCodecInfo", "isHardwareAccelerated", "()Z", FF_JNI_METHOD, OFFSET(is_hardware_accelerated_id), 0 },
 
     { "android/media/MediaCodecInfo$CodecCapabilities", NULL, NULL, FF_JNI_CLASS, OFFSET(codec_capabilities_class), 1 },
         { "android/media/MediaCodecInfo$CodecCapabilities", "colorFormats", "[I", FF_JNI_FIELD, OFFSET(color_formats_id), 1 },
@@ -503,8 +505,39 @@ static const char *get_codec_mime_alias(const char *codec_name,
     return NULL;
 }
 
+enum FFMediaCodecMode ff_mediacodec_get_decoder_class(const char *name,
+                                                     int hardware, int software)
+{
+    if (hardware)
+        return FF_MEDIACODEC_MODE_HARDWARE;
+
+    /* Some devices omit both attributes for Android software codecs. */
+    if (software || av_stristart(name, "omx.google.", NULL) ||
+        av_stristart(name, "c2.android.", NULL) ||
+        av_stristart(name, "c2.google.", NULL))
+        return FF_MEDIACODEC_MODE_SOFTWARE;
+
+    return FF_MEDIACODEC_MODE_AUTO;
+}
+
+static int is_legacy_software_codec(const char *name, const char *mime)
+{
+    if (av_strstart(mime, "audio/", NULL))
+        return 1;
+    if (av_stristart(name, "arc.", NULL))
+        return 0;
+    return ff_mediacodec_get_decoder_class(name, 0, 0) == FF_MEDIACODEC_MODE_SOFTWARE ||
+           av_stristart(name, "omx.ffmpeg.", NULL) ||
+           (av_stristart(name, "omx.sec.", NULL) && av_stristr(name, ".sw.")) ||
+           !av_strcasecmp(name, "omx.qcom.video.decoder.hevcswvdec") ||
+           (!av_stristart(name, "omx.", NULL) && !av_stristart(name, "c2.", NULL));
+}
+
 char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile,
-                                            int encoder, const char **codec_mime,
+                                            int encoder, int require_hardware,
+                                            enum FFMediaCodecMode mode,
+                                            const char *preferred_codec,
+                                            const char **codec_mime,
                                             void *log_ctx)
 {
     int i;
@@ -539,6 +572,9 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile,
     if (ff_jni_init_jfields(env, &mediaformat_jfields, jni_amediaformat_mapping, 0, log_ctx) < 0) {
         goto done;
     }
+
+    if (require_hardware && !jfields.is_hardware_accelerated_id)
+        goto done;
 
     codec_count = (*env)->CallStaticIntMethod(env, jfields.mediacodec_list_class, jfields.get_codec_count_id);
     if (ff_jni_exception_check(env, 1, log_ctx) < 0) {
@@ -575,7 +611,16 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile,
             goto done_with_info;
         }
 
-        if (jfields.is_software_only_id) {
+        if (require_hardware) {
+            int hardware = (*env)->CallBooleanMethod(env, info,
+                                                       jfields.is_hardware_accelerated_id);
+            if (ff_jni_exception_check(env, 1, log_ctx) < 0)
+                goto done;
+            if (!hardware)
+                goto done_with_info;
+        }
+
+        if (!preferred_codec && mode == FF_MEDIACODEC_MODE_AUTO && jfields.is_software_only_id) {
             int is_software_only = (*env)->CallBooleanMethod(env, info, jfields.is_software_only_id);
             if (ff_jni_exception_check(env, 1, log_ctx) < 0) {
                 goto done;
@@ -599,12 +644,32 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile,
         (*env)->DeleteLocalRef(env, codec_name);
         codec_name = NULL;
 
-        /* Skip software decoders */
-        if (
-            strstr(name, "OMX.google") ||
-            strstr(name, "OMX.ffmpeg") ||
-            (strstr(name, "OMX.SEC") && strstr(name, ".sw.")) ||
-            !strcmp(name, "OMX.qcom.video.decoder.hevcswvdec")) {
+        if (preferred_codec && strcmp(name, preferred_codec))
+            goto done_with_info;
+
+        if (mode != FF_MEDIACODEC_MODE_AUTO) {
+            int software;
+            int hardware;
+
+            if (jfields.is_hardware_accelerated_id && jfields.is_software_only_id) {
+                hardware = (*env)->CallBooleanMethod(env, info, jfields.is_hardware_accelerated_id);
+                if (ff_jni_exception_check(env, 1, log_ctx) < 0)
+                    goto done;
+                software = (*env)->CallBooleanMethod(env, info, jfields.is_software_only_id);
+                if (ff_jni_exception_check(env, 1, log_ctx) < 0)
+                    goto done;
+            } else {
+                software = is_legacy_software_codec(name, mime);
+                hardware = !software;
+            }
+
+            if (mode != ff_mediacodec_get_decoder_class(name, hardware, software))
+                goto done_with_info;
+        } else if (!preferred_codec &&
+                   (strstr(name, "OMX.google") ||
+                    strstr(name, "OMX.ffmpeg") ||
+                    (strstr(name, "OMX.SEC") && strstr(name, ".sw.")) ||
+                    !strcmp(name, "OMX.qcom.video.decoder.hevcswvdec"))) {
             goto done_with_info;
         }
 
@@ -657,7 +722,7 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile,
             goto done;
 
         profile_count = (*env)->GetArrayLength(env, profile_levels);
-        if (!profile_count)
+        if (!profile_count && !require_hardware)
             found_codec = 1;
         for (k = 0; k < profile_count; k++) {
             int supported_profile;
