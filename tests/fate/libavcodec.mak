@@ -46,6 +46,11 @@ fate-dovi-rpu: libavcodec/tests/dovi_rpu$(EXESUF)
 fate-dovi-rpu: CMD = run libavcodec/tests/dovi_rpu$(EXESUF)
 fate-dovi-rpu: CMP = null
 
+FATE_LIBAVCODEC-$(CONFIG_DOVI_SPLIT_BSF) += fate-dovi-split
+fate-dovi-split: libavcodec/tests/dovi_split$(EXESUF)
+fate-dovi-split: CMD = run libavcodec/tests/dovi_split$(EXESUF)
+fate-dovi-split: CMP = null
+
 FATE_LIBAVCODEC-yes += fate-codec_desc
 fate-codec_desc: libavcodec/tests/codec_desc$(EXESUF)
 fate-codec_desc: CMD = run libavcodec/tests/codec_desc$(EXESUF)

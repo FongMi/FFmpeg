@@ -174,6 +174,7 @@ static int dovi_split_filter(AVBSFContext *ctx, AVPacket *out)
     uint8_t *dst;
     size_t out_size = 0;
     int kept_count = 0;
+    int first_el_vcl_type = -1;
     int flags = (s->nal_length_size ? H2645_FLAG_IS_NALFF : 0) |
                 H2645_FLAG_SMALL_PADDING;
     int prefix_size = s->out_nal_length_size ? s->out_nal_length_size : 4;
@@ -189,10 +190,17 @@ static int dovi_split_filter(AVBSFContext *ctx, AVPacket *out)
         goto fail;
 
     for (int i = 0; i < s->pkt.nb_nals; i++) {
+        const H2645NAL *nal = &s->pkt.nals[i];
         const uint8_t *payload;
         int payload_size;
-        if (!nal_is_kept(s, &s->pkt.nals[i], &payload, &payload_size))
+        if (!nal_is_kept(s, nal, &payload, &payload_size))
             continue;
+        if (first_el_vcl_type < 0 && nal->type == HEVC_NAL_UNSPEC63 &&
+            payload_size >= 2) {
+            int type = (payload[0] >> 1) & 0x3f;
+            if (type < HEVC_NAL_VPS)
+                first_el_vcl_type = type;
+        }
         if (s->out_nal_length_size && s->out_nal_length_size < 4 &&
             payload_size >= 1 << (8 * s->out_nal_length_size)) {
             av_log(ctx, AV_LOG_ERROR, "NAL unit size %d does not fit in %d bytes\n",
@@ -238,6 +246,14 @@ static int dovi_split_filter(AVBSFContext *ctx, AVPacket *out)
     ret = av_packet_copy_props(out, in);
     if (ret < 0)
         goto fail;
+
+    if (s->mode == DOVI_SPLIT_EL || s->mode == DOVI_SPLIT_EL_RPU) {
+        /* The layer can restart at a different picture than its base. */
+        out->flags &= ~AV_PKT_FLAG_KEY;
+        if (first_el_vcl_type >= HEVC_NAL_BLA_W_LP &&
+            first_el_vcl_type <= HEVC_NAL_CRA_NUT)
+            out->flags |= AV_PKT_FLAG_KEY;
+    }
 
     out->buf  = out_buf;
     out->data = out_buf->data;
